@@ -31,7 +31,7 @@ ctest --test-dir build-irc --output-on-failure
 
 * 模块关系
 
-#+begin_src dot :file ircbot-module-dependencies.svg :results file :exports both
+#+begin_src dot :file ircbot-module-dependencies.svg
 digraph ircbot {
   rankdir=LR;
   node [shape=box];
@@ -57,6 +57,48 @@ digraph ircbot {
 
 协议组件可以独立进行离线解析和测试; 连接层通过事件回调把消息交给业务. 框架测试使用可注入的传输和时钟
 驱动会话; 默认连接器负责 DNS, TCP 和 TLS.
+
+** 会话生命周期与收发路径
+
+=Run= 管理多次连接尝试，每次连接交给一个 =Serve=。审查收发流程时，可以从
+=Serve= 沿读循环追到业务回调，再从回调持有的 =Connection= 沿发送队列追到传输层。
+虚线连接的是同一传输接口的两种实现。
+
+#+begin_src dot :file ircbot-session-architecture.svg
+digraph session {
+  graph [rankdir=TB, nodesep=0.35, ranksep=0.55];
+  node [shape=box];
+  run [label="Run\n服务器选择、连接与退避"];
+  app [label="titlebot / echo 示例"];
+  subgraph cluster_session {
+    label="一次连接的生命周期";
+    serve [label="Serve\n读循环、心跳与关闭"];
+    protocol [label="解析 IRC 行\n推进注册与 ISUPPORT 状态"];
+    events [label="业务分发\nmessage → middleware → subscriptions"];
+    writer [label="有界发送队列与写循环\n优先级、节流与写超时"];
+    serve -> protocol [label="收到一行"];
+    protocol -> events [label="完成协议处理"];
+    serve -> writer [label="注册命令、PONG、QUIT"];
+  }
+  handle [label="Connection\n本次会话的弱句柄"];
+  io [label="Transport 接口"];
+  native [label="默认 TCP / TLS 传输"];
+  memory [label="测试用内存传输"];
+
+  app -> run [label="配置与回调"];
+  run -> serve [label="传入已连接的传输"];
+  serve -> run [label="会话结果", constraint=false];
+  events -> app [label="回调", constraint=false];
+  app -> handle [label="发送回复"];
+  handle -> writer [label="校验并入队"];
+  serve -> io [label="Read"];
+  writer -> io [label="Write"];
+  io -> { native memory } [style=dashed, arrowhead=none];
+}
+#+end_src
+
+#+RESULTS:
+[[file:ircbot-session-architecture.svg]]
 
 * 启动与生命周期
 
