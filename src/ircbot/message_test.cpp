@@ -11,12 +11,15 @@ namespace {
 using ircbot::ParseMessage;
 using ircbot::SerializeMessage;
 
-TEST(IrcMessage, ReservesRelayPrefixBeforeComputingTextBudget) {
+class IrcMessage : public ::testing::Test {};
+class MessagePrefix : public ::testing::Test {};
+
+TEST_F(IrcMessage, ReservesRelayPrefixBeforeComputingTextBudget) {
     EXPECT_EQ(ircbot::PrivmsgTextBudget("#r", 8), 488u);
     EXPECT_EQ(ircbot::PrivmsgTextBudget("#r", std::string_view::npos), 0u);
 }
 
-TEST(IrcMessage, TruncatesAtUtf8Boundaries) {
+TEST_F(IrcMessage, TruncatesAtUtf8Boundaries) {
     EXPECT_EQ(ircbot::TruncateText("a猫b", 3), "a");
     EXPECT_EQ(ircbot::TruncateText("a猫b", 4), "a猫");
     EXPECT_EQ(ircbot::TruncateText("a猫b", 5), "a猫b");
@@ -24,7 +27,7 @@ TEST(IrcMessage, TruncatesAtUtf8Boundaries) {
     EXPECT_TRUE(ircbot::TruncateText("a", 0).empty());
 }
 
-TEST(IrcMessage, ExposesKickAndRejectsIncompleteMembershipChanges) {
+TEST_F(IrcMessage, ExposesKickAndRejectsIncompleteMembershipChanges) {
     const auto kick = ircbot::ParseMessage(":op!u@h KICK #room bot :bye");
     ASSERT_TRUE(kick);
     const auto change = ircbot::AsMembershipChange(*kick);
@@ -39,7 +42,7 @@ TEST(IrcMessage, ExposesKickAndRejectsIncompleteMembershipChanges) {
     EXPECT_FALSE(ircbot::AsMembershipChange(*incomplete));
 }
 
-TEST(MessagePrefix, ExtractsUserAndHost) {
+TEST_F(MessagePrefix, ExtractsUserAndHost) {
     auto message = ircbot::ParseMessage(":nick!alice@host NOTICE bot :hello");
     ASSERT_TRUE(message);
     ASSERT_TRUE(ircbot::AsNotice(*message));
@@ -53,7 +56,7 @@ TEST(MessagePrefix, ExtractsUserAndHost) {
     EXPECT_EQ(message->Host(), "host");
 }
 
-TEST(IrcMessage, ParsesTagsPrefixAndParametersAsViews) {
+TEST_F(IrcMessage, ParsesTagsPrefixAndParametersAsViews) {
     constexpr std::string_view line =
         "@label=hello\\sworld :alice!u@h pRiVmSg  #room  :hello : world ";
     const auto result = ParseMessage(line);
@@ -74,7 +77,7 @@ TEST(IrcMessage, ParsesTagsPrefixAndParametersAsViews) {
     EXPECT_EQ(result->Tag("label"), "hello world");
 }
 
-TEST(IrcMessage, AcceptsOptionalSourcesAndEmptyFinalParameters) {
+TEST_F(IrcMessage, AcceptsOptionalSourcesAndEmptyFinalParameters) {
     for (auto line : {"PING :token", ":server PING :token", "@x=y  PING :token"}) {
         auto result = ParseMessage(line);
         ASSERT_TRUE(result) << line;
@@ -93,7 +96,7 @@ TEST(IrcMessage, AcceptsOptionalSourcesAndEmptyFinalParameters) {
     EXPECT_TRUE(ParseMessage(":s 001 bot :Welcome"));
 }
 
-TEST(IrcMessage, RejectsIncompleteOrInjectedLines) {
+TEST_F(IrcMessage, RejectsIncompleteOrInjectedLines) {
     for (auto line :
          {"", ":", ":server", ":server ", ": PING token", "@", "@x=y", "@x=y ", "@ PING token",
           " PING token", "12 x", "1234 x", "P1NG x", "PING\r\n", "PING :x\ny", "PING :x\ry"}) {
@@ -104,7 +107,7 @@ TEST(IrcMessage, RejectsIncompleteOrInjectedLines) {
     EXPECT_TRUE(ParseMessage("PRIVM"));
 }
 
-TEST(IrcMessage, SupportsMoreThanFifteenIncomingParameters) {
+TEST_F(IrcMessage, SupportsMoreThanFifteenIncomingParameters) {
     std::string line = "TEST";
     for (unsigned i = 0; i < 30; ++i) {
         line += " p" + std::to_string(i);
@@ -115,7 +118,7 @@ TEST(IrcMessage, SupportsMoreThanFifteenIncomingParameters) {
     EXPECT_EQ(result->params.back(), "p29");
 }
 
-TEST(IrcMessage, SeparatelyBoundsIncomingTagsAndBody) {
+TEST_F(IrcMessage, SeparatelyBoundsIncomingTagsAndBody) {
     const std::string body = "NOTICE :" + std::string(502, 'x');
     EXPECT_TRUE(ParseMessage(body));
     EXPECT_FALSE(ParseMessage(body + 'x'));
@@ -126,7 +129,7 @@ TEST(IrcMessage, SeparatelyBoundsIncomingTagsAndBody) {
     EXPECT_FALSE(ParseMessage("@a=" + std::string(8188, 'x') + " PING"));
 }
 
-TEST(IrcMessage, DecodesLastTagAndPreservesOpaqueKeys) {
+TEST_F(IrcMessage, DecodesLastTagAndPreservesOpaqueKeys) {
     auto result = ParseMessage("@x=first;x=a\\:b\\sc\\\\d\\re\\nf\\q\\;empty;blank=;X=upper;"
                                "future/key/name=v PING token");
     ASSERT_TRUE(result);
@@ -138,7 +141,7 @@ TEST(IrcMessage, DecodesLastTagAndPreservesOpaqueKeys) {
     EXPECT_FALSE(result->Tag("missing"));
 }
 
-TEST(IrcMessage, DropsInvalidUtf8TagValuesWithoutDroppingTheMessage) {
+TEST_F(IrcMessage, DropsInvalidUtf8TagValuesWithoutDroppingTheMessage) {
     for (const std::string bytes : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe4\xb8"}) {
         const auto line = "@x=" + bytes + " PING token";
         auto result = ParseMessage(line);
@@ -150,7 +153,7 @@ TEST(IrcMessage, DropsInvalidUtf8TagValuesWithoutDroppingTheMessage) {
     EXPECT_EQ(result->Tag("x"), "中文😀");
 }
 
-TEST(IrcMessage, SerializesTrailingParametersAndEscapedTags) {
+TEST_F(IrcMessage, SerializesTrailingParametersAndEscapedTags) {
     const std::array<std::string_view, 2> params{"#r", "hello world"};
     const std::array<ircbot::Tag, 2> tags{{{"+example.org/label", "a;b c\\d\r\n"}, {"flag", ""}}};
     auto line = SerializeMessage("PRIVMSG", params, tags);
@@ -171,7 +174,7 @@ TEST(IrcMessage, SerializesTrailingParametersAndEscapedTags) {
     }
 }
 
-TEST(IrcMessage, RejectsOutgoingInjectionAndInvalidFields) {
+TEST_F(IrcMessage, RejectsOutgoingInjectionAndInvalidFields) {
     for (std::string_view command : {"", "CMD x", "CMD\n", "@CMD", "12", "CM1"}) {
         EXPECT_FALSE(SerializeMessage(command, {}));
     }
@@ -198,7 +201,7 @@ TEST(IrcMessage, RejectsOutgoingInjectionAndInvalidFields) {
     EXPECT_FALSE(SerializeMessage("CMD", too_many));
 }
 
-TEST(IrcMessage, BoundsEscapedTagsAndOutgoingBodySeparately) {
+TEST_F(IrcMessage, BoundsEscapedTagsAndOutgoingBodySeparately) {
     std::string text(503, 'x');
     std::array<std::string_view, 1> params{text};
     std::array tags{ircbot::Tag{"x", std::string(4092, 'y')}};
