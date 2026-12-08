@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "ircbot/message.hpp"
+
 namespace tb {
 bool IrcReplyPolicy::Allow(std::string target, std::chrono::steady_clock::time_point now,
                            ircbot::CaseMapping mapping) {
@@ -46,16 +48,7 @@ std::optional<std::string> FormatReplyLine(const std::string& target, std::strin
         return {};
     }
 
-    // If the first excluded byte is a UTF-8 continuation byte (10xxxxxx), the cut
-    // splits a code point. Move the cut back to its leading byte so it is omitted in full.
-    auto limit = line_bytes - prefix.size();
-    if (title.size() > limit) {
-        while (limit && (static_cast<unsigned char>(title[limit]) & 192) == 128) {
-            --limit;
-        }
-        title = title.substr(0, limit);
-    }
-
+    title = ircbot::TruncateText(title, line_bytes - prefix.size());
     if (title.empty()) {
         return {};
     }

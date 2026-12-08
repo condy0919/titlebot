@@ -5,6 +5,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 using ircbot::ParseMessage;
@@ -15,12 +16,12 @@ TEST(IrcMessage, ReservesRelayPrefixBeforeComputingTextBudget) {
     EXPECT_EQ(ircbot::PrivmsgTextBudget("#r", std::string_view::npos), 0u);
 }
 
-TEST(IrcMessage, SplitsAtUtf8Boundaries) {
-    const auto parts = ircbot::SplitText("a猫b", 3);
-    ASSERT_TRUE(parts);
-    EXPECT_EQ(*parts, (std::vector<std::string_view>{"a", "猫", "b"}));
-    EXPECT_FALSE(ircbot::SplitText("猫", 2));
-    EXPECT_FALSE(ircbot::SplitText("a", 0));
+TEST(IrcMessage, TruncatesAtUtf8Boundaries) {
+    EXPECT_EQ(ircbot::TruncateText("a猫b", 3), "a");
+    EXPECT_EQ(ircbot::TruncateText("a猫b", 4), "a猫");
+    EXPECT_EQ(ircbot::TruncateText("a猫b", 5), "a猫b");
+    EXPECT_TRUE(ircbot::TruncateText("猫", 2).empty());
+    EXPECT_TRUE(ircbot::TruncateText("a", 0).empty());
 }
 
 TEST(IrcMessage, ExposesKickAndRejectsIncompleteMembershipChanges) {

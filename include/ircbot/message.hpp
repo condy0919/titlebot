@@ -9,7 +9,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include <boost/container/small_vector.hpp>
 
@@ -165,10 +164,10 @@ enum class SerializeError : std::uint8_t {
     kLineTooLong,
 };
 
-/// Split valid UTF-8 without copying bytes. For example, ("a猫b", 3) yields {"a", "猫", "b"}.
-/// The input must outlive all returned views.
-std::expected<std::vector<std::string_view>, SerializeError> SplitText(std::string_view text,
-                                                                       std::size_t budget);
+/// Given valid UTF-8, return the longest prefix within budget bytes, ending between code points.
+/// TruncateText("a猫b", 3) returns "a"; a zero budget or an oversized first code point yields
+/// an empty view. The input must outlive the returned view.
+std::string_view TruncateText(std::string_view text, std::size_t budget);
 
 /// Validate the raw IRCv3 tag section of an outgoing client message. Client-sent tags are stricter
 /// than incoming server tags: IRCv3 limits them to 4094 data bytes (4096 including `@` and the

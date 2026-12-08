@@ -194,8 +194,8 @@ if (!sent) {
 行器上等待 =WaitWritable()=, 醒来后重新入队. 并发发送者可能先占用空位.
 
 =TextBudget(target)= 优先使用观察到的自身前缀计算转发预算, 缺少前缀时用昵称与 USERLEN, HOSTLEN 估算;
-已知前缀字节数时可直接调用 =PrivmsgTextBudget=. =SplitText("a猫b", 3)= 返回三个视图 ="a"=, ="猫"= 和
-="b"=, 视图有效期取决于输入字符串. 发送 IRCv3 标签或 =TAGMSG= 前需要已启用 =message-tags=, 否则返回
+已知前缀字节数时可直接调用 =PrivmsgTextBudget=. =TruncateText("a猫b", 3)= 返回视图 ="a"=,
+按字节预算保留完整的 UTF-8 码点. 视图有效期取决于输入字符串. 发送 IRCv3 标签或 =TAGMSG= 前需要已启用 =message-tags=, 否则返回
 =SendError::kCapabilityRequired=.
 
 * 能力协商与 SASL

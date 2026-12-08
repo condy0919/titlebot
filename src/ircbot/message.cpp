@@ -306,25 +306,15 @@ std::size_t PrivmsgTextBudget(std::string_view target, std::size_t prefix_bytes)
     return available - target.size() - prefix_bytes;
 }
 
-std::expected<std::vector<std::string_view>, SerializeError> SplitText(std::string_view text,
-                                                                       std::size_t budget) {
-    if (HasLineBreakOrNul(text) || !ValidUtf8(text)) {
-        return std::unexpected(SerializeError::kInvalidParameter);
+std::string_view TruncateText(std::string_view text, std::size_t budget) {
+    if (text.size() <= budget) {
+        return text;
     }
-    std::vector<std::string_view> parts;
-    while (text.size() > budget) {
-        auto count = budget;
-        while (count && (static_cast<unsigned char>(text[count]) & 0xc0) == 0x80) {
-            --count;
-        }
-        if (!count) {
-            return std::unexpected(SerializeError::kLineTooLong);
-        }
-        parts.push_back(text.substr(0, count));
-        text.remove_prefix(count);
+    // If the first excluded byte is a continuation byte, omit the entire code point.
+    while (budget && (static_cast<unsigned char>(text[budget]) & 0xc0) == 0x80) {
+        --budget;
     }
-    parts.push_back(text);
-    return parts;
+    return text.substr(0, budget);
 }
 
 std::optional<MembershipView> AsMembershipChange(const MessageView& message) {
