@@ -22,6 +22,7 @@ add_library(ircbot
   src/ircbot/message.cpp
   src/ircbot/registration.cpp
   src/ircbot/tcp_transport.cpp
+  src/ircbot/utf8.cpp
 )
 add_library(ircbot::ircbot ALIAS ircbot)
 include(GNUInstallDirs)
@@ -39,7 +40,8 @@ target_compile_definitions(ircbot PUBLIC
 target_link_libraries(ircbot PUBLIC Boost::headers Threads::Threads PRIVATE OpenSSL::SSL)
 install(TARGETS ircbot)
 install(FILES include/ircbot/client.hpp include/ircbot/features.hpp include/ircbot/message.hpp
-  include/ircbot/registration.hpp include/ircbot/transport.hpp include/ircbot/manual_clock.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ircbot)
+  include/ircbot/registration.hpp include/ircbot/transport.hpp include/ircbot/manual_clock.hpp
+  include/ircbot/utf8.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ircbot)
 
 if(IRCBOT_BUILD_EXAMPLES)
   add_executable(ircbot_echo examples/echo_bot.cpp)
@@ -91,6 +93,7 @@ if(TITLEBOT_ENABLE_TESTS)
     src/ircbot/client_test.cpp
     src/ircbot/features_test.cpp
     src/ircbot/message_test.cpp
+    src/ircbot/utf8_test.cpp
     src/ircbot/registration_test.cpp
   )
   target_compile_definitions(ircbot_tests PRIVATE IRCBOT_TEST_ROOT="${PROJECT_SOURCE_DIR}")

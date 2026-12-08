@@ -14,7 +14,8 @@
 #include <tuple>
 
 #include <boost/beast/core/string.hpp>
-#include <boost/locale/utf.hpp>
+
+#include "ircbot/utf8.hpp"
 
 namespace {
 // Each entry maps an HTML entity name to its Unicode code point, written in decimal.
@@ -105,18 +106,6 @@ constexpr std::string encode_utf8_code_point(unsigned ch) {
         buf[1] = '\0';
     }
     return buf;
-}
-
-bool ValidUtf8(std::string_view text) {
-    auto it = text.begin();
-    while (it != text.end()) {
-        using namespace boost::locale::utf;
-        auto cp = utf_traits<char>::decode(it, text.end());
-        if (cp == illegal || cp == incomplete) {
-            return false;
-        }
-    }
-    return true;
 }
 
 std::optional<std::string> try_source_encodings(const std::string& s, const char* encodings[],
@@ -246,7 +235,7 @@ std::optional<std::string> convert_to_utf8(const std::string& in, // NOLINT
                                            const std::string& charset, std::string_view sample) {
     if (!charset.empty()) {
         if (boost::beast::iequals(charset, "utf-8") || boost::beast::iequals(charset, "utf8")) {
-            return ValidUtf8(in) ? std::optional(in) : std::nullopt;
+            return ircbot::ValidUtf8(in) ? std::optional(in) : std::nullopt;
         }
         const char* encoding = charset.c_str();
         for (auto [label, backend] : {std::pair{"gb2312", "GB18030"},
@@ -265,7 +254,7 @@ std::optional<std::string> convert_to_utf8(const std::string& in, // NOLINT
         return try_source_encodings(in, declared, 1);
     }
 
-    if (ValidUtf8(in)) {
+    if (ircbot::ValidUtf8(in)) {
         return in;
     }
 

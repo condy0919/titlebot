@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <utility>
 
+#include "ircbot/utf8.hpp"
+
 namespace ircbot {
 namespace {
 // IRC line size limits without the 2-byte CRLF terminator:
@@ -49,47 +51,6 @@ std::string_view TakeWord(std::string_view& text) {
     text.remove_prefix(word.size());
     SkipSpaces(text);
     return word;
-}
-
-bool ValidUtf8(std::string_view text) {
-    for (std::size_t i = 0; i < text.size();) {
-        const auto lead = static_cast<unsigned char>(text[i++]);
-        if (lead < 0x80) {
-            continue;
-        }
-        unsigned count;
-        unsigned point;
-        unsigned minimum;
-        if (lead >= 0xc2 && lead <= 0xdf) {
-            count = 1;
-            point = lead & 0x1f;
-            minimum = 0x80;
-        } else if (lead >= 0xe0 && lead <= 0xef) {
-            count = 2;
-            point = lead & 0xf;
-            minimum = 0x800;
-        } else if (lead >= 0xf0 && lead <= 0xf4) {
-            count = 3;
-            point = lead & 0x7;
-            minimum = 0x10000;
-        } else {
-            return false;
-        }
-        if (text.size() - i < count) {
-            return false;
-        }
-        while (count--) {
-            const auto next = static_cast<unsigned char>(text[i++]);
-            if ((next & 0xc0) != 0x80) {
-                return false;
-            }
-            point = (point << 6) | (next & 0x3f);
-        }
-        if (point < minimum || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) {
-            return false;
-        }
-    }
-    return true;
 }
 
 // IRCv3 tag key grammar: `[+][vendor/]key`.
