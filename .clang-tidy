@@ -1,0 +1,38 @@
+# Check diagnostics in repository headers for both relative and absolute include paths.
+HeaderFilterRegex: '(^|/)(include/ircbot|src/(app|common|html|http|irc|ircbot))/'
+ExcludeHeaderFilterRegex: '(^|/)_deps/'
+FormatStyle: file
+
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  misc-unused-using-decls,
+  modernize-*,
+  -modernize-use-nodiscard,
+  -modernize-concat-nested-namespaces,
+  -modernize-use-trailing-return-type,
+  -modernize-avoid-c-arrays,
+  performance-*,
+  readability-braces-around-statements,
+  readability-container-size-empty,
+  readability-identifier-naming,
+  readability-redundant-*
+
+# Keep modernization and performance suggestions visible during incremental adoption.
+WarningsAsErrors: >
+  bugprone-assert-side-effect,
+  bugprone-unused-raii,
+  bugprone-use-after-move,
+  clang-analyzer-core.DivideZero,
+  misc-unused-using-decls,
+  readability-braces-around-statements,
+  readability-identifier-naming
+
+CheckOptions:
+  modernize-use-auto.MinTypeNameLength: '10'
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.TypeAliasCase: CamelCase
+  # Asio and standard containers look up these exact nested type names.
+  readability-identifier-naming.TypeAliasIgnoredRegexp: '^(executor_type|is_transparent)$'
