@@ -91,11 +91,13 @@ if(TITLEBOT_ENABLE_TESTS)
 
   add_executable(ircbot_tests
     src/ircbot/client_test.cpp
+    src/ircbot/session_timer_test.cpp
     src/ircbot/features_test.cpp
     src/ircbot/message_test.cpp
     src/ircbot/utf8_test.cpp
     src/ircbot/registration_test.cpp
   )
+  target_include_directories(ircbot_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_definitions(ircbot_tests PRIVATE IRCBOT_TEST_ROOT="${PROJECT_SOURCE_DIR}")
   target_link_libraries(ircbot_tests PRIVATE ircbot::ircbot OpenSSL::SSL GTest::gtest_main)
   gtest_discover_tests(ircbot_tests)

@@ -26,9 +26,10 @@ std::expected<void, ClockError> ManualClock::Advance(std::chrono::steady_clock::
         return std::unexpected(ClockError::kInvalidAdvance);
     }
     now_ += elapsed;
-    for (auto& weak : alarms_) {
-        if (auto alarm = weak.lock()) {
-            alarm->Advance(now_);
+    while (!alarms_.empty() && alarms_.begin()->first <= now_) {
+        auto entry = alarms_.extract(alarms_.begin());
+        if (auto alarm = entry.mapped().lock()) {
+            alarm->Expire();
         }
     }
     return {};
