@@ -166,9 +166,11 @@ if (message && ircbot::IsCommand(*message, "PRIVMSG")) {
 =IsCommand= 使用 ASCII 大小写不敏感比较. 昵称和频道使用服务器声明的规则: =Connection::Casemapping()=
 返回 ASCII, RFC1459 或 strict-rfc1459, =Connection::IsSelf(nick)= 使用当前昵称和对应规则比较. 需要自
 行比较时使用 =ircbot::Equals=. 例如 ASCII 模式下 =bot[= 和 =bot{= 是不同昵称.
-=Connection::Features()= 提供当前 =005 ISUPPORT= 状态快照, 包括昵称长度和频道类型. 原始 ISUPPORT 信
-息最多保留 256 项, 64 KiB 键值数据; 新未知项满额时忽略, 已有项更新及已识别字段可以逐出未知项腾出空
-间.
+=Connection::Features()= 返回当前连接的 ISUPPORT 快照。通过 =Casemapping()=、=NickLength()=、
+=ChannelTypes()=、=StatusPrefixes()=、=UserLength()= 和 =HostLength()= 读取有效设置。
+只处理这六项，未知公告跳过。=-KEY= 恢复该项默认值；无效 NICKLEN 沿用前值。
+USERLEN 和 HOSTLEN 缺失或非法时分别取 32 和 255，合法值最多取 510。
+对快照调用 =Observe()= 只更新副本；一次处理期间任何有效设置发生变化才返回 true。
 
 发送 API:
 
@@ -203,7 +205,7 @@ if (!sent) {
 框架发送 =CAP LS 302=, 处理多段 =LS=, =ACK=, =NAK=, =LIST=, 以及运行中的 =NEW=, =DEL=. 按服务器提供
 的能力请求配置项, 完成注册阶段协商后发送 =CAP END=. 可通过 =Connection::HasCapability(name)= 查询当
 前已启用状态. =capabilities_changed= 接收 CAP NEW/DEL, =isupport_changed= 接收导致状态变化的 005.
-=Feature("NETWORK")= 只复制指定字段, =NickLength()= 直接返回当前限制.
+=NickLength()= 直接返回当前昵称长度限制.
 
 设置 =sasl_credentials= 后, 每次连接尝试从该函数获取 SASL 配置. 获取失败会终止连接. 内置认证机制为
 PLAIN 和 EXTERNAL; 908 数值消息可用于读取服务器公布的机制列表.
