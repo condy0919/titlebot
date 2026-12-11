@@ -93,7 +93,6 @@ TEST_F(Client, NegotiatesTagsDispatchesEventsAndCancelsCleanly) {
         }
         EXPECT_EQ(message.Tag("label"), "hello world");
         EXPECT_EQ(connection.casemapping(), ircbot::CaseMapping::kAscii);
-        EXPECT_EQ(connection.Feature("CASEMAPPING"), "ascii");
         EXPECT_EQ(connection.NickLength(), 9u);
         EXPECT_EQ(connection.TextBudget("#room"),
                   ircbot::PrivmsgTextBudget("#room", std::string_view("bot[!u@h").size()));
@@ -126,6 +125,7 @@ TEST_F(Client, NegotiatesTagsDispatchesEventsAndCancelsCleanly) {
         EXPECT_EQ(co_await Read(peer, input), "PONG :after-long-line");
         co_await Write(peer, ":s 005 bot CASEMAPPING=ascii :supported\r\n"
                              ":s 005 bot CASEMAPPING=ascii :supported\r\n"
+                             ":s 005 bot NETWORK=Example NICKLEN=oops :supported\r\n"
                              ":bot!u@h NICK :bot[\r\n"
                              "@label=hello\\sworld :bot{!u@h pRiVmSg #room :hello\r\n");
         EXPECT_EQ(co_await Read(peer, input), "PRIVMSG #room :hello");
@@ -149,6 +149,37 @@ TEST_F(Client, NegotiatesTagsDispatchesEventsAndCancelsCleanly) {
     EXPECT_EQ(isupport_changes, 1u);
     EXPECT_EQ(disconnected, 1u);
     EXPECT_FALSE(saved.IsOpen());
+}
+
+TEST_F(Client, UsesAdvertisedLengthsUntilOwnHostmaskIsKnown) {
+    tcp::acceptor listener(io, {asio::ip::address_v4::loopback(), 0});
+    auto config = Configuration(listener);
+    asio::cancellation_signal stop;
+    ircbot::Connection connection;
+    ircbot::Handlers handlers;
+    handlers.ready = [&](auto active) { connection = active; };
+    auto finished = asio::co_spawn(io, ircbot::Run(config, handlers),
+                                   asio::bind_cancellation_slot(stop.slot(), asio::use_future));
+    auto exercise = [&]() -> asio::awaitable<void> {
+        auto peer = co_await listener.async_accept(use_awaitable);
+        std::string input;
+        co_await Register(peer, input);
+        EXPECT_EQ(connection.TextBudget("#room"),
+                  ircbot::PrivmsgTextBudget("#room", 3 + 2 + 32 + 255));
+        co_await Write(peer, ":s 005 bot USERLEN=8 HOSTLEN=20 :supported\r\nPING :updated\r\n");
+        EXPECT_EQ(co_await Read(peer, input), "PONG :updated");
+        EXPECT_EQ(connection.TextBudget("#room"), ircbot::PrivmsgTextBudget("#room", 3 + 2 + 8 + 20));
+        co_await Write(peer, ":bot!u@host JOIN #room\r\nPING :joined\r\n");
+        EXPECT_EQ(co_await Read(peer, input), "PONG :joined");
+        EXPECT_EQ(connection.TextBudget("#room"),
+                  ircbot::PrivmsgTextBudget("#room", std::string_view("bot!u@host").size()));
+        stop.emit(asio::cancellation_type::terminal);
+        EXPECT_EQ(co_await Read(peer, input), "QUIT :Shutting down");
+    };
+    Exercise(exercise());
+    io.run_for(2s);
+    ASSERT_EQ(finished.wait_for(0s), std::future_status::ready);
+    EXPECT_TRUE(finished.get());
 }
 
 TEST_F(Client, WaitsForSpaceInPacedQueueWithoutDroppingPendingMessages) {

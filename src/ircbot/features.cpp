@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <system_error>
 #include <utility>
+
+#include "ircbot/message.hpp"
 
 namespace ircbot {
 char FoldCase(char ch, CaseMapping mapping) {
@@ -20,6 +23,8 @@ char FoldCase(char ch, CaseMapping mapping) {
             return '|';
         case '^':
             return mapping == CaseMapping::kRfc1459 ? '~' : ch;
+        default:
+            break;
         }
     }
     return ch;
@@ -31,10 +36,8 @@ bool Equals(std::string_view left, std::string_view right, CaseMapping mapping) 
 }
 
 namespace {
-bool KnownFeature(std::string_view name) {
-    return name == "CASEMAPPING" || name == "NICKLEN" || name == "CHANTYPES" || name == "STATUSMSG";
-}
-
+// In an ISUPPORT string value, \x20, \x5C, and \x3D encode space, backslash, and '='.
+// For example, DecodeFeatureValue(R"(a\x20b)") returns "a b"; unknown escapes are preserved.
 std::string DecodeFeatureValue(std::string_view value) {
     std::string result;
     result.reserve(value.size());
@@ -51,108 +54,87 @@ std::string DecodeFeatureValue(std::string_view value) {
     }
     return result;
 }
+
+// NOLINTNEXTLINE
+std::size_t PositiveOr(std::string_view text, std::size_t fallback, std::size_t maximum) {
+    if (text.empty()) {
+        return fallback;
+    }
+
+    std::size_t number = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, number); // NOLINT
+    if (parsed.ec != std::errc{} || parsed.ptr != end || number == 0) {
+        return fallback;
+    }
+    return std::min(number, maximum);
+}
+
+template <typename T>
+bool Update(T& current, T next) {
+    if (current == next) {
+        return false;
+    }
+    current = std::move(next);
+    return true;
+}
 } // namespace
 
+// NOLINTNEXTLINE
+bool ServerFeatures::ApplyKnownFeature(std::string_view name, std::string_view value,
+                                       bool removed) {
+    if (name == "CASEMAPPING") {
+        if (removed || value == "rfc1459") {
+            return Update(casemapping_, kDefaultCaseMapping);
+        }
+        if (value == "ascii") {
+            return Update(casemapping_, CaseMapping::kAscii);
+        }
+        if (value == "rfc1459-strict" || value == "strict-rfc1459") {
+            return Update(casemapping_, CaseMapping::kStrictRfc1459);
+        }
+    } else if (name == "NICKLEN") {
+        return Update(nick_length_, removed ? kDefaultNickLength
+                                            : PositiveOr(value, nick_length_,
+                                                         std::numeric_limits<std::size_t>::max()));
+    } else if (name == "CHANTYPES") {
+        return Update(channel_types_,
+                      removed ? std::string(kDefaultChannelTypes) : DecodeFeatureValue(value));
+    } else if (name == "STATUSMSG") {
+        return Update(status_prefixes_, DecodeFeatureValue(value));
+    } else if (name == "USERLEN") {
+        return Update(user_length_, PositiveOr(value, kDefaultUserLength, 510));
+    } else if (name == "HOSTLEN") {
+        return Update(host_length_, PositiveOr(value, kDefaultHostLength, 510));
+    }
+    return false;
+}
+
 bool ServerFeatures::Observe(const MessageView& message) {
+    // A 005 reply updates this connection's existing features. Servers may spread them over
+    // several replies, so a name omitted from this message keeps its previous value.
     if (!IsCommand(message, "005") || message.params.size() < 3) {
         return false;
     }
     bool changed = false;
-    // Compute from the public snapshot so callers cannot invalidate a hidden byte counter.
-    std::size_t stored_bytes = 0;
-    for (const auto& [name, value] : values) {
-        stored_bytes += name.size() + value.size();
-    }
-    // The first parameter is the recipient; the final parameter is descriptive text.
+    // In ":s 005 bot NICKLEN=16 WHOX :are supported", only "NICKLEN=16" and "WHOX" are tokens.
     for (std::size_t i = 1; i + 1 < message.params.size(); ++i) {
         auto token = message.params[i];
         if (token.size() > 510) {
             continue;
         }
+        // KEY and KEY=value advertise a feature; -KEY withdraws it. A withdrawal has no value.
         const bool removed = token.starts_with('-');
         if (removed) {
             token.remove_prefix(1);
         }
         const auto equal = token.find('=');
-        const auto name_view = token.substr(0, equal);
-        if (name_view.empty() || name_view.size() > 20 || (removed && equal != token.npos) ||
-            !std::ranges::all_of(name_view, [](char ch) {
-                return (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' ||
-                       ch == '/';
-            })) {
+        const auto feat = token.substr(0, equal);
+        if (removed && equal != token.npos) {
             continue;
         }
-        const std::string name(name_view);
-        const auto previous = values.find(name);
-        const auto previous_bytes =
-            previous == values.end() ? 0 : previous->first.size() + previous->second.size();
-        std::string_view value;
-        if (removed) {
-            if (previous == values.end()) {
-                continue;
-            }
-            stored_bytes -= previous_bytes;
-            values.erase(previous);
-            changed = true;
-        } else {
-            auto decoded =
-                equal == token.npos ? std::string{} : DecodeFeatureValue(token.substr(equal + 1));
-            const auto incoming_bytes = name.size() + decoded.size();
-            const bool inserted = previous == values.end();
-            auto fits = [&] {
-                return values.size() + inserted <= kMaxStoredFeatures &&
-                       stored_bytes - previous_bytes + incoming_bytes <= kMaxStoredBytes;
-            };
-            if (!fits()) {
-                if (inserted && !KnownFeature(name)) {
-                    continue;
-                }
-                // An unknown-token flood must not block CASEMAPPING updates or grow a previously
-                // stored value beyond the budget. Preserve recognized fields when making room.
-                while (!fits()) {
-                    const auto victim = std::ranges::find_if(values, [&](const auto& item) {
-                        return item.first != name && !KnownFeature(item.first);
-                    });
-                    if (victim == values.end()) {
-                        break;
-                    }
-                    stored_bytes -= victim->first.size() + victim->second.size();
-                    values.erase(victim);
-                    changed = true;
-                }
-                if (!fits()) {
-                    continue;
-                }
-            }
-            changed |= inserted || previous->second != decoded;
-            const auto entry = values.insert_or_assign(name, std::move(decoded)).first;
-            stored_bytes = stored_bytes - previous_bytes + incoming_bytes;
-            value = entry->second;
-        }
-        if (name == "CASEMAPPING") {
-            if (removed || value == "rfc1459") {
-                casemapping = CaseMapping::kRfc1459;
-            } else if (value == "ascii") {
-                casemapping = CaseMapping::kAscii;
-            } else if (value == "rfc1459-strict" || value == "strict-rfc1459") {
-                casemapping = CaseMapping::kStrictRfc1459;
-            }
-        } else if (name == "NICKLEN") {
-            if (removed) {
-                nick_length = 9;
-            } else {
-                std::size_t limit = 0;
-                const auto [end, error] =
-                    std::from_chars(value.data(), value.data() + value.size(), limit);
-                if (error == std::errc{} && end == value.data() + value.size() && limit) {
-                    nick_length = limit;
-                }
-            }
-        } else if (name == "CHANTYPES") {
-            channel_types = removed ? "#&" : std::string(value);
-        } else if (name == "STATUSMSG") {
-            status_prefixes = removed ? "" : std::string(value);
-        }
+        const auto value = equal == token.npos ? std::string_view{} : token.substr(equal + 1);
+        changed |= ApplyKnownFeature(feat, value, removed);
     }
     return changed;
 }

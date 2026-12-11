@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <deque>
 #include <exception>
 #include <optional>
@@ -309,7 +308,7 @@ asio::awaitable<void> WatchIdle(std::shared_ptr<Session> session,
 }
 
 struct Nicknames {
-    std::size_t limit = 9;
+    std::size_t limit = ServerFeatures::kDefaultNickLength;
     std::optional<unsigned> suffix;
     unsigned retries = 0;
     std::string last;
@@ -395,7 +394,7 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
     }
     if ((IsCommand(message, "JOIN") || IsCommand(message, "NICK") ||
          IsCommand(message, "CHGHOST")) &&
-        Equals(message.Nick(), session->nick, session->features.casemapping)) {
+        Equals(message.Nick(), session->nick, session->features.Casemapping())) {
         if (IsCommand(message, "CHGHOST") && message.params.size() == 2) {
             session->mask_suffix = 2 + message.params[0].size() + message.params[1].size();
         } else if (!message.User().empty() && !message.Host().empty()) {
@@ -404,7 +403,7 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
     }
     if (IsCommand(message, "005")) {
         if (session->features.Observe(message)) {
-            nicknames.limit = session->features.nick_length;
+            nicknames.limit = session->features.NickLength();
             Invoke(session->handlers.isupport_changed, Connection(session), message);
         }
     } else if (!session->registered && IsCommand(message, "432") && message.params.size() >= 2) {
@@ -414,7 +413,7 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
     } else if (!session->registered && message.params.size() >= 2 &&
                (IsCommand(message, "433") || IsCommand(message, "437")) &&
                !message.params[1].empty() &&
-               !session->features.channel_types.contains(message.params[1].front())) {
+               !session->features.ChannelTypes().contains(message.params[1].front())) {
         if (auto nick = nicknames.Retry(config.nick, message.params[1])) {
             SendControl(session, "NICK " + *nick);
         } else {
@@ -430,31 +429,31 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
         session->nick = message.params.front();
         session->reclaim_pending =
             config.reclaim_nickname &&
-            !Equals(session->nick, config.nick, session->features.casemapping);
+            !Equals(session->nick, config.nick, session->features.Casemapping());
         for (const auto& channel : *session->channels) {
             SendControl(session, channel.key.empty() ? "JOIN " + channel.name
                                                      : "JOIN " + channel.name + " " + channel.key);
         }
         Invoke(session->handlers.ready, Connection(session));
     } else if (IsCommand(message, "NICK") && !message.params.empty() &&
-               Equals(message.Nick(), session->nick, session->features.casemapping)) {
+               Equals(message.Nick(), session->nick, session->features.Casemapping())) {
         session->nick = message.params.front();
-        if (Equals(session->nick, config.nick, session->features.casemapping)) {
+        if (Equals(session->nick, config.nick, session->features.Casemapping())) {
             session->reclaim_pending = false;
         }
     }
     if (session->reclaim_pending && (IsCommand(message, "QUIT") || IsCommand(message, "NICK")) &&
-        !Equals(session->nick, config.nick, session->features.casemapping) &&
-        Equals(message.Nick(), config.nick, session->features.casemapping) &&
+        !Equals(session->nick, config.nick, session->features.Casemapping()) &&
+        Equals(message.Nick(), config.nick, session->features.Casemapping()) &&
         (IsCommand(message, "QUIT") ||
          (!message.params.empty() &&
-          !Equals(message.params[0], config.nick, session->features.casemapping)))) {
+          !Equals(message.params[0], config.nick, session->features.Casemapping())))) {
         SendControl(session, "NICK " + config.nick);
     }
     if (IsCommand(message, "ERROR") && !message.params.empty()) {
         Diagnose(session, "IRC ERROR: " + std::string(message.params.back()));
     } else if (IsCommand(message, "KICK") && message.params.size() >= 2) {
-        auto victim = Equals(message.params[1], session->nick, session->features.casemapping)
+        auto victim = Equals(message.params[1], session->nick, session->features.Casemapping())
                           ? std::string("us")
                           : std::string(message.params[1]);
         Diagnose(session, "IRC KICK: " + std::string(message.prefix) + " removed " + victim +
@@ -932,7 +931,7 @@ std::expected<void, SendError> Connection::Join(std::string_view channel,
     }
     auto& desired = *session->channels;
     const auto existing = std::ranges::find_if(desired, [&](const auto& entry) {
-        return Equals(entry.name, channel, session->features.casemapping);
+        return Equals(entry.name, channel, session->features.Casemapping());
     });
     if (existing == desired.end() && desired.size() >= session->queue_limit - 1) {
         return std::unexpected(SendError::kQueueFull);
@@ -957,7 +956,7 @@ std::expected<void, SendError> Connection::Part(std::string_view channel,
     if (sent) {
         auto session = session_.lock();
         std::erase_if(*session->channels, [&](const auto& entry) {
-            return Equals(entry.name, channel, session->features.casemapping);
+            return Equals(entry.name, channel, session->features.Casemapping());
         });
     }
     return sent;
@@ -1017,7 +1016,7 @@ std::string Connection::Nick() const {
 
 CaseMapping Connection::Casemapping() const {
     auto session = session_.lock();
-    return session ? session->features.casemapping : CaseMapping::kRfc1459;
+    return session ? session->features.Casemapping() : ServerFeatures::kDefaultCaseMapping;
 }
 
 std::size_t Connection::TextBudget(std::string_view target) const {
@@ -1028,20 +1027,10 @@ std::size_t Connection::TextBudget(std::string_view target) const {
     if (session->mask_suffix) {
         return PrivmsgTextBudget(target, session->nick.size() + *session->mask_suffix);
     }
-    const auto bound = [&](std::string_view key, std::size_t fallback) {
-        const auto& values = session->features.values;
-        if (const auto found = values.find(key); found != values.end()) {
-            const auto& text = found->second;
-            std::size_t value = 0;
-            const auto end = text.data() + text.size();
-            const auto parsed = std::from_chars(text.data(), end, value);
-            if (parsed.ec == std::errc{} && parsed.ptr == end && value) {
-                return std::min<std::size_t>(value, 510);
-            }
-        }
-        return fallback;
-    };
-    const auto prefix = session->nick.size() + 2 + bound("USERLEN", 32) + bound("HOSTLEN", 255);
+    const auto& features = session->features;
+    const auto prefix = session->nick.size() + 2 +
+                        features.UserLength() +
+                        features.HostLength();
     return PrivmsgTextBudget(target, prefix);
 }
 
@@ -1050,19 +1039,9 @@ ServerFeatures Connection::Features() const {
     return session ? session->features : ServerFeatures{};
 }
 
-std::optional<std::string> Connection::Feature(std::string_view name) const {
-    if (auto session = session_.lock()) {
-        const auto& values = session->features.values;
-        if (auto it = values.find(name); it != values.end()) {
-            return it->second;
-        }
-    }
-    return {};
-}
-
 std::size_t Connection::NickLength() const {
     auto session = session_.lock();
-    return session ? session->features.nick_length : ServerFeatures{}.nick_length;
+    return session ? session->features.NickLength() : ServerFeatures::kDefaultNickLength;
 }
 
 bool Connection::HasCapability(std::string_view name) const {
@@ -1072,7 +1051,7 @@ bool Connection::HasCapability(std::string_view name) const {
 
 bool Connection::IsSelf(std::string_view nick) const {
     auto session = session_.lock();
-    return session && Equals(nick, session->nick, session->features.casemapping);
+    return session && Equals(nick, session->nick, session->features.Casemapping());
 }
 
 std::weak_ptr<void> Connection::Identity() const {
