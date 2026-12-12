@@ -348,6 +348,13 @@ handlers.message = [](ircbot::Connection connection,
 例如同一串行执行器上已有 5 秒和 1 秒的等待，一次推进 10 秒后，先投递 1 秒的等待，
 再投递 5 秒的等待；相同期限按调用者注册等待的顺序投递。两次回调读取的时钟都是推进后的
 第 10 秒。取消与到期以先发生者为准，回调尚未执行也不会改变已确定的结果。
+
+=ircbot/clock.hpp= 提供统一的 =Clock= 与 =Timer=。默认构造的 =Clock= 使用系统单调时钟，
+=Clock{config.clock}= 使用配置的时间域。两者都可以通过 =clock.MakeTimer(executor, expiry)=
+创建定时器。只测试手动时间时，也可以在栈上构造 =ManualClock= 并直接调用其 =MakeTimer=。
+重设期限、取消或销毁定时器会以 =operation_aborted= 完成所有仍挂起的等待；
+=cancel()= 与 =expires_at()= 返回本次取消的等待数。
+
 真实 TCP 的 DNS 查询和连接期限使用系统单调时钟. 已开启并构建测试时, 可单独运行以下离线用例, 覆盖注
 册, 回复, QUIT, 注册超时和重连退避:
 
