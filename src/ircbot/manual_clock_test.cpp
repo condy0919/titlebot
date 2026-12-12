@@ -1,4 +1,4 @@
-#include "session_timer.hpp"
+#include "ircbot/manual_clock.hpp"
 
 #include <gtest/gtest.h>
 
@@ -6,10 +6,14 @@
 #include <memory>
 #include <vector>
 
+#include <boost/asio.hpp>
+
+#include "ircbot/clock.hpp"
+
 namespace {
 namespace asio = boost::asio;
 using namespace std::chrono_literals;
-using ircbot::detail::SessionTimer;
+using ircbot::Timer;
 using Error = boost::system::error_code;
 
 class ManualTimers : public ::testing::Test {
@@ -19,10 +23,10 @@ protected:
 };
 
 TEST_F(ManualTimers, CompletesByDeadlineThenByWaitRegistration) {
-    SessionTimer late(io.get_executor(), clock, clock->Now() + 5s);
-    SessionTimer a(io.get_executor(), clock, clock->Now() + 3s);
-    SessionTimer b(io.get_executor(), clock, clock->Now() + 3s);
-    SessionTimer early(io.get_executor(), clock, clock->Now() + 1s);
+    Timer late(io.get_executor(), clock, clock->Now() + 5s);
+    Timer a(io.get_executor(), clock, clock->Now() + 3s);
+    Timer b(io.get_executor(), clock, clock->Now() + 3s);
+    Timer early(io.get_executor(), clock, clock->Now() + 1s);
     std::vector<int> order;
     auto record = [&](int id) {
         return [&, id](Error ec) {
@@ -42,7 +46,7 @@ TEST_F(ManualTimers, CompletesByDeadlineThenByWaitRegistration) {
 }
 
 TEST_F(ManualTimers, CancellationAndExpiryKeepTheFirstOutcome) {
-    SessionTimer timer(io.get_executor(), clock, clock->Now() + 1s);
+    Timer timer(io.get_executor(), clock, clock->Now() + 1s);
     asio::cancellation_signal before, after;
     std::vector<Error> cancelled, expired;
     timer.async_wait(
@@ -57,7 +61,7 @@ TEST_F(ManualTimers, CancellationAndExpiryKeepTheFirstOutcome) {
     EXPECT_EQ(expired, (std::vector<Error>{Error{}}));
 }
 TEST_F(ManualTimers, RearmingOnlyCancelsPendingWaitsAcrossSteps) {
-    SessionTimer timer(io.get_executor(), clock, clock->Now() + 1s);
+    Timer timer(io.get_executor(), clock, clock->Now() + 1s);
     std::vector<Error> results;
     auto record = [&](Error ec) { results.push_back(ec); };
     timer.async_wait(record);
@@ -81,7 +85,7 @@ TEST_F(ManualTimers, ImmediateExpiryIsDeferredAndDestructionCancelsOnlyPendingWa
     std::vector<Error> results;
     auto record = [&](Error ec) { results.push_back(ec); };
     {
-        SessionTimer timer(io.get_executor(), clock, clock->Now());
+        Timer timer(io.get_executor(), clock, clock->Now());
         timer.async_wait(record);
         timer.expires_after(1s);
         timer.async_wait(record);
@@ -91,4 +95,5 @@ TEST_F(ManualTimers, ImmediateExpiryIsDeferredAndDestructionCancelsOnlyPendingWa
     io.poll();
     EXPECT_EQ(results, (std::vector<Error>{Error{}, asio::error::operation_aborted}));
 }
+
 } // namespace

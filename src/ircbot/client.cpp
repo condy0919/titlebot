@@ -14,28 +14,13 @@
 #include <boost/asio/ssl.hpp>
 
 #include "common/deadline.hpp"
-#include "session_timer.hpp"
+#include "ircbot/clock.hpp"
 #include "tcp_transport.hpp"
 
 namespace ircbot {
 namespace asio = boost::asio;
 using asio::use_awaitable;
-using Clock = std::chrono::steady_clock;
-std::expected<void, ClockError> ManualClock::Advance(std::chrono::steady_clock::duration elapsed) {
-    if (elapsed < elapsed.zero() || elapsed > TimePoint::max() - now_) {
-        return std::unexpected(ClockError::kInvalidAdvance);
-    }
-    now_ += elapsed;
-    while (!alarms_.empty() && alarms_.begin()->first <= now_) {
-        auto entry = alarms_.extract(alarms_.begin());
-        if (auto alarm = entry.mapped().lock()) {
-            alarm->Expire();
-        }
-    }
-    return {};
-}
-
-namespace detail {
+namespace {
 struct QueuedLine {
     std::string text;
     bool paced;
@@ -47,12 +32,42 @@ struct DesiredChannel {
 };
 using Channels = std::vector<DesiredChannel>;
 
-struct Session {
+struct Nicknames;
+using SessionDeadline = tb::BasicDeadline<Timer>;
+} // namespace
+
+struct Connection::Session {
+    static void DiagnoseSession(const std::shared_ptr<Session>& session, std::string_view text,
+                                DiagnosticKind kind = DiagnosticKind::kProtocol,
+                                Severity level = Severity::kWarning,
+                                boost::system::error_code code = {});
+    static void BeginClosing(const std::shared_ptr<Session>& session);
+    static void Close(const std::shared_ptr<Session>& session);
+    static asio::awaitable<void> CloseOnTimeout(asio::awaitable<bool> expired,
+                                                std::shared_ptr<Session> session,
+                                                std::string_view reason,
+                                                DiagnosticKind kind = DiagnosticKind::kTransport);
+    static asio::awaitable<void> Drain(std::shared_ptr<Session> session);
+    static std::expected<void, SendError> Queue(const std::shared_ptr<Session>& session,
+                                                std::string line, bool priority = false,
+                                                bool paced = true);
+    static void SendControl(const std::shared_ptr<Session>& session, std::string line);
+    static asio::awaitable<void> WatchIdle(std::shared_ptr<Session> session,
+                                           std::shared_ptr<Timer> timer);
+    static void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
+                       const Config& config, Nicknames& nicknames, SessionDeadline& registration);
+    static asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
+                                                      Config& config, const Handlers& handlers,
+                                                      Nicknames& nicknames,
+                                                      const std::shared_ptr<Channels>& channels);
+    static asio::awaitable<std::expected<void, SendError>>
+    WaitForSpace(std::weak_ptr<Session> weak);
+
     std::unique_ptr<Transport> transport;
     asio::any_io_executor executor;
     Handlers handlers;
     Timeouts timeouts;
-    std::shared_ptr<ManualClock> clock;
+    Clock clock;
     std::size_t queue_limit;
     ServerFeatures features;
     std::shared_ptr<Channels> channels;
@@ -63,10 +78,12 @@ struct Session {
     std::deque<QueuedLine> queue;
     std::chrono::milliseconds send_interval;
     std::function<std::chrono::milliseconds(std::string_view)> send_delay;
-    std::optional<SessionTimer> pacing;
-    Clock::time_point next_send{};
-    std::optional<SessionTimer> write_timer;
+    std::optional<Timer> pacing;
+    Clock::TimePoint next_send{};
+    std::optional<Timer> write_timer;
+    // A completed write can invalidate a timeout already queued for delivery.
     std::size_t write_generation = 0;
+    // Queue-space notification: cancel wakes writers when the queue drains.
     std::optional<asio::steady_timer> writable;
     std::exception_ptr background_error{};
     bool writing = false;
@@ -76,16 +93,12 @@ struct Session {
     bool registered = false;
     bool reclaim_pending = false;
     bool probe_sent = false;
-    Clock::time_point last_input{};
-    Clock::time_point registered_at{};
-    std::shared_ptr<SessionTimer> quit_timer;
+    Clock::TimePoint last_input{};
+    Clock::TimePoint registered_at{};
+    std::shared_ptr<Timer> quit_timer;
     std::optional<asio::experimental::channel<void(boost::system::error_code, bool)>> writer_done;
 };
-} // namespace detail
 namespace {
-using detail::Session;
-using detail::SessionTimer;
-using SessionDeadline = tb::BasicDeadline<SessionTimer>;
 
 void Diagnose(const Handlers& handlers, std::string_view text,
               DiagnosticKind kind = DiagnosticKind::kProtocol, Severity level = Severity::kWarning,
@@ -108,21 +121,23 @@ void Diagnose(const Handlers& handlers, std::string_view text,
     }
 }
 
-void Diagnose(const std::shared_ptr<Session>& session, std::string_view text,
-              DiagnosticKind kind = DiagnosticKind::kProtocol, Severity level = Severity::kWarning,
-              boost::system::error_code code = {}) {
+} // namespace
+
+void Connection::Session::DiagnoseSession(const std::shared_ptr<Session>& session,
+                                          std::string_view text, DiagnosticKind kind,
+                                          Severity level, boost::system::error_code code) {
     if (!session->closing) {
         Diagnose(session->handlers, text, kind, level, code);
     }
 }
 
-void BeginClosing(const std::shared_ptr<Session>& session) {
+void Connection::Session::BeginClosing(const std::shared_ptr<Session>& session) {
     session->closing = true;
     session->identity.reset();
     session->stop.request_stop();
 }
 
-void Close(const std::shared_ptr<Session>& session) {
+void Connection::Session::Close(const std::shared_ptr<Session>& session) {
     session->transport->Close();
     if (session->writable) {
         session->writable->cancel();
@@ -132,21 +147,22 @@ void Close(const std::shared_ptr<Session>& session) {
     }
 }
 
-asio::awaitable<void> CloseOnTimeout(asio::awaitable<bool> expired,
-                                     std::shared_ptr<Session> session, std::string_view reason,
-                                     DiagnosticKind kind = DiagnosticKind::kTransport) {
+asio::awaitable<void> Connection::Session::CloseOnTimeout(asio::awaitable<bool> expired,
+                                                          std::shared_ptr<Session> session,
+                                                          std::string_view reason,
+                                                          DiagnosticKind kind) {
     if (co_await std::move(expired)) {
-        Diagnose(session, reason, kind, Severity::kWarning, asio::error::timed_out);
+        DiagnoseSession(session, reason, kind, Severity::kWarning, asio::error::timed_out);
         Close(session);
     }
 }
 
-asio::awaitable<void> Drain(std::shared_ptr<Session> session) {
+asio::awaitable<void> Connection::Session::Drain(std::shared_ptr<Session> session) {
     try {
         while (session->transport->IsOpen() && !session->queue.empty()) {
             const bool paced = session->queue.front().paced &&
                                (session->send_interval.count() > 0 || session->send_delay);
-            const auto now = detail::Now(session->clock);
+            const auto now = session->clock.Now();
             if (paced) {
                 if (now < session->next_send) {
                     if (!session->pacing) {
@@ -193,8 +209,8 @@ asio::awaitable<void> Drain(std::shared_ptr<Session> session) {
             session->write_timer->expires_after(session->timeouts.write_timeout);
             session->write_timer->async_wait([session, generation](boost::system::error_code ec) {
                 if (!ec && session->write_generation == generation) {
-                    Diagnose(session, "IRC write timed out", DiagnosticKind::kTransport,
-                             Severity::kWarning, asio::error::timed_out);
+                    DiagnoseSession(session, "IRC write timed out", DiagnosticKind::kTransport,
+                                    Severity::kWarning, asio::error::timed_out);
                     Close(session);
                 }
             });
@@ -210,7 +226,7 @@ asio::awaitable<void> Drain(std::shared_ptr<Session> session) {
         if (session->write_timer) {
             session->write_timer->cancel();
         }
-        Diagnose(session, "IRC write failed", DiagnosticKind::kTransport);
+        DiagnoseSession(session, "IRC write failed", DiagnosticKind::kTransport);
         Close(session);
     }
     session->writing = false;
@@ -222,6 +238,7 @@ asio::awaitable<void> Drain(std::shared_ptr<Session> session) {
     }
 }
 
+namespace {
 bool ValidChannelArgument(std::string_view channel) {
     return !channel.empty() && !channel.starts_with(':') &&
            std::ranges::none_of(
@@ -235,8 +252,11 @@ bool PaceCommand(std::string_view command) {
            !Equals(command, "QUIT", CaseMapping::kAscii);
 }
 
-std::expected<void, SendError> Queue(const std::shared_ptr<Session>& session, std::string line,
-                                     bool priority = false, bool paced = true) {
+} // namespace
+
+std::expected<void, SendError> Connection::Session::Queue(const std::shared_ptr<Session>& session,
+                                                          std::string line, bool priority,
+                                                          bool paced) {
     if (!session->transport->IsOpen()) {
         return std::unexpected(SendError::kClosed);
     }
@@ -250,8 +270,7 @@ std::expected<void, SendError> Queue(const std::shared_ptr<Session>& session, st
     if (priority) {
         session->queue.push_front({std::move(line), false});
     } else if (!paced) {
-        const auto first_business =
-            std::ranges::find(session->queue, true, &detail::QueuedLine::paced);
+        const auto first_business = std::ranges::find(session->queue, true, &QueuedLine::paced);
         session->queue.insert(first_business, {std::move(line), false});
     } else {
         session->queue.push_back({std::move(line), true});
@@ -264,22 +283,22 @@ std::expected<void, SendError> Queue(const std::shared_ptr<Session>& session, st
         asio::co_spawn(session->executor, Drain(session), asio::detached);
     }
     if (evict) {
-        Diagnose(session, "Evicting outgoing IRC line for priority send");
+        DiagnoseSession(session, "Evicting outgoing IRC line for priority send");
     }
     return {};
 }
 
 // Registration lines are ordered and must not be silently lost to application backpressure.
-void SendControl(const std::shared_ptr<Session>& session, std::string line) {
+void Connection::Session::SendControl(const std::shared_ptr<Session>& session, std::string line) {
     const bool paced = line.starts_with("JOIN ");
     if (!Queue(session, std::move(line), false, paced)) {
-        Diagnose(session, "IRC control queue is full; closing connection");
+        DiagnoseSession(session, "IRC control queue is full; closing connection");
         Close(session);
     }
 }
 
-asio::awaitable<void> WatchIdle(std::shared_ptr<Session> session,
-                                std::shared_ptr<SessionTimer> timer) {
+asio::awaitable<void> Connection::Session::WatchIdle(std::shared_ptr<Session> session,
+                                                     std::shared_ptr<Timer> timer) {
     while (session->transport->IsOpen()) {
         auto interval =
             session->probe_sent ? session->timeouts.ping_timeout : session->timeouts.idle_timeout;
@@ -291,12 +310,12 @@ asio::awaitable<void> WatchIdle(std::shared_ptr<Session> session,
         }
         interval =
             session->probe_sent ? session->timeouts.ping_timeout : session->timeouts.idle_timeout;
-        if (detail::Now(session->clock) < tb::DeadlineAfter(session->last_input, interval)) {
+        if (session->clock.Now() < tb::DeadlineAfter(session->last_input, interval)) {
             continue;
         }
         if (session->probe_sent) {
-            Diagnose(session, "IRC idle probe timed out", DiagnosticKind::kTransport,
-                     Severity::kWarning, asio::error::timed_out);
+            DiagnoseSession(session, "IRC idle probe timed out", DiagnosticKind::kTransport,
+                            Severity::kWarning, asio::error::timed_out);
             Close(session);
             co_return;
         }
@@ -304,10 +323,11 @@ asio::awaitable<void> WatchIdle(std::shared_ptr<Session> session,
             co_return;
         }
         session->probe_sent = true;
-        session->last_input = detail::Now(session->clock);
+        session->last_input = session->clock.Now();
     }
 }
 
+namespace {
 struct Nicknames {
     std::size_t limit = ServerFeatures::kDefaultNickLength;
     std::optional<unsigned> suffix;
@@ -361,8 +381,11 @@ void Invoke(const Callback& callback, Args&&... args) {
     }
 }
 
-void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
-            const Config& config, Nicknames& nicknames, SessionDeadline& registration) {
+} // namespace
+
+void Connection::Session::Handle(const std::shared_ptr<Session>& session,
+                                 const MessageView& message, const Config& config,
+                                 Nicknames& nicknames, SessionDeadline& registration) {
     if (IsCommand(message, "PING") && !message.params.empty()) {
         std::string pong = "PONG";
         for (std::size_t i = 0; i < message.params.size(); ++i) {
@@ -408,8 +431,8 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
             Invoke(session->handlers.isupport_changed, Connection(session), message);
         }
     } else if (!session->registered && IsCommand(message, "432") && message.params.size() >= 2) {
-        Diagnose(session, "IRC server rejected nickname: " + std::string(message.params[1]),
-                 DiagnosticKind::kRegistration, Severity::kError);
+        DiagnoseSession(session, "IRC server rejected nickname: " + std::string(message.params[1]),
+                        DiagnosticKind::kRegistration, Severity::kError);
         throw Fatal{ClientError::kInvalidNickname};
     } else if (!session->registered && message.params.size() >= 2 &&
                (IsCommand(message, "433") || IsCommand(message, "437")) &&
@@ -418,7 +441,7 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
         if (auto nick = nicknames.Retry(config.nick, message.params[1])) {
             SendControl(session, "NICK " + *nick);
         } else {
-            Diagnose(session, "Nickname retries exhausted", DiagnosticKind::kRegistration);
+            DiagnoseSession(session, "Nickname retries exhausted", DiagnosticKind::kRegistration);
         }
     } else if (IsCommand(message, "001") && !message.params.empty() && !session->registered) {
         if (session->require_auth && !session->registration.Authenticated()) {
@@ -426,7 +449,7 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
         }
         registration.Cancel();
         session->registered = true;
-        session->registered_at = detail::Now(session->clock);
+        session->registered_at = session->clock.Now();
         session->nick = message.params.front();
         session->reclaim_pending =
             config.reclaim_nickname &&
@@ -452,24 +475,25 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
         SendControl(session, "NICK " + config.nick);
     }
     if (IsCommand(message, "ERROR") && !message.params.empty()) {
-        Diagnose(session, "IRC ERROR: " + std::string(message.params.back()));
+        DiagnoseSession(session, "IRC ERROR: " + std::string(message.params.back()));
     } else if (IsCommand(message, "KICK") && message.params.size() >= 2) {
         auto victim = Equals(message.params[1], session->nick, session->features.Casemapping())
                           ? std::string("us")
                           : std::string(message.params[1]);
-        Diagnose(session, "IRC KICK: " + std::string(message.prefix) + " removed " + victim +
-                              " from " + std::string(message.params[0]) + ": " +
-                              (message.params.size() > 2 ? std::string(message.params[2]) : ""));
+        DiagnoseSession(session,
+                        "IRC KICK: " + std::string(message.prefix) + " removed " + victim +
+                            " from " + std::string(message.params[0]) + ": " +
+                            (message.params.size() > 2 ? std::string(message.params[2]) : ""));
     } else if (message.params.size() >= 3 &&
                (IsCommand(message, "437") || IsCommand(message, "471") ||
                 IsCommand(message, "473") || IsCommand(message, "474") ||
                 IsCommand(message, "475"))) {
         auto target = std::string(message.params[1]);
         auto reason = std::string(message.params.back());
-        Diagnose(session, IsCommand(message, "437")
-                              ? "IRC 437: " + target + " temporarily unavailable: " + reason
-                              : "IRC JOIN " + target + " failed (" + std::string(message.command) +
-                                    "): " + reason);
+        DiagnoseSession(session, IsCommand(message, "437")
+                                     ? "IRC 437: " + target + " temporarily unavailable: " + reason
+                                     : "IRC JOIN " + target + " failed (" +
+                                           std::string(message.command) + "): " + reason);
     }
     Invoke(session->handlers.message, Connection(session), message);
     for (const auto& filter : session->handlers.middleware) {
@@ -488,9 +512,10 @@ void Handle(const std::shared_ptr<Session>& session, const MessageView& message,
     }
 }
 
-asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport, Config& config,
-                                           const Handlers& handlers, Nicknames& nicknames,
-                                           const std::shared_ptr<detail::Channels>& channels) {
+asio::awaitable<std::optional<bool>>
+Connection::Session::Serve(std::unique_ptr<Transport> transport, Config& config,
+                           const Handlers& handlers, Nicknames& nicknames,
+                           const std::shared_ptr<Channels>& channels) {
     const auto session_executor = transport->Executor();
     auto session = std::make_shared<Session>(Session{
         .transport = std::move(transport),
@@ -518,14 +543,14 @@ asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
         config.registration.sasl.reset();
     }
     auto executor = session->executor;
-    auto idle = std::make_shared<SessionTimer>(executor, session->clock);
+    auto idle = std::make_shared<Timer>(executor, session->clock);
     std::optional<Fatal> fatal;
     bool connected = false;
     try {
         if (config.tls) {
             SessionDeadline handshake(
                 executor, session->clock,
-                tb::DeadlineAfter(detail::Now(session->clock), config.timeouts.connect_timeout));
+                tb::DeadlineAfter(session->clock.Now(), config.timeouts.connect_timeout));
             asio::co_spawn(executor,
                            CloseOnTimeout(handshake.Wait(), session, "IRC TLS handshake timed out"),
                            asio::detached);
@@ -566,7 +591,7 @@ asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
         Invoke(handlers.connected, Connection(session));
         SessionDeadline registration(
             executor, session->clock,
-            tb::DeadlineAfter(detail::Now(session->clock), config.timeouts.registration_timeout));
+            tb::DeadlineAfter(session->clock.Now(), config.timeouts.registration_timeout));
         asio::co_spawn(
             executor,
             CloseOnTimeout(registration.Wait(), session,
@@ -597,14 +622,14 @@ asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
                     discarding = false;
                 } else if (auto parsed = ParseMessage(batch.substr(begin, end - begin))) {
                     const bool registered = session->registered;
-                    session->last_input = detail::Now(session->clock);
+                    session->last_input = session->clock.Now();
                     session->probe_sent = false;
                     Handle(session, *parsed, config, nicknames, registration);
                     if (!registered && session->registered) {
                         asio::co_spawn(executor, WatchIdle(session, idle), asio::detached);
                     }
                 } else {
-                    Diagnose(session, "Ignoring malformed IRC message");
+                    DiagnoseSession(session, "Ignoring malformed IRC message");
                 }
                 begin = end + 2;
                 end = batch.find("\r\n", begin);
@@ -612,7 +637,7 @@ asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
             used = batch.size() - begin;
             if (used == input.size() || discarding) {
                 if (!discarding) {
-                    Diagnose(session, "Ignoring oversized IRC line");
+                    DiagnoseSession(session, "Ignoring oversized IRC line");
                     discarding = true;
                 }
                 used = batch.ends_with('\r') ? 1 : 0;
@@ -638,9 +663,9 @@ asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
     bool stopping = cancellation.cancelled() != asio::cancellation_type::none;
     if (stopping && connected && session->transport->IsOpen()) {
         co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
-        session->quit_timer = std::make_shared<SessionTimer>(
+        session->quit_timer = std::make_shared<Timer>(
             executor, session->clock,
-            tb::DeadlineAfter(detail::Now(session->clock), std::chrono::seconds(1)));
+            tb::DeadlineAfter(session->clock.Now(), std::chrono::seconds(1)));
         session->queue.clear();
         if (Queue(session, "QUIT :" + config.quit_reason, true)) {
             boost::system::error_code ignored;
@@ -651,7 +676,7 @@ asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
             if (config.tls && !session->writing && session->transport->IsOpen()) {
                 SessionDeadline shutdown(
                     executor, session->clock,
-                    tb::DeadlineAfter(detail::Now(session->clock), std::chrono::seconds(1)));
+                    tb::DeadlineAfter(session->clock.Now(), std::chrono::seconds(1)));
                 asio::co_spawn(
                     executor,
                     CloseOnTimeout(shutdown.Wait(), session, "IRC TLS shutdown timed out"),
@@ -708,10 +733,11 @@ asio::awaitable<std::optional<bool>> Serve(std::unique_ptr<Transport> transport,
     const bool stable =
         session->registered &&
         std::chrono::duration_cast<std::chrono::milliseconds>(
-            detail::Now(session->clock) - session->registered_at) >= config.timeouts.stable_session;
+            session->clock.Now() - session->registered_at) >= config.timeouts.stable_session;
     co_return stable;
 }
 
+namespace {
 std::string_view InvalidConfigField(const Config& config) {
     auto token = [](std::string_view value) {
         return !value.empty() && value.front() != ':' &&
@@ -832,7 +858,7 @@ std::expected<void, SendError> Connection::Send(std::string_view command,
         !session->registration.Enabled().contains("message-tags")) {
         return std::unexpected(SendError::kCapabilityRequired);
     }
-    return Queue(session, std::move(*line), false, PaceCommand(command));
+    return Session::Queue(session, std::move(*line), false, PaceCommand(command));
 }
 
 std::expected<void, SendError> Connection::SendLine(std::string line) const {
@@ -853,7 +879,7 @@ std::expected<void, SendError> Connection::SendLine(std::string line) const {
         return std::unexpected(SendError::kCapabilityRequired);
     }
     const bool paced = PaceCommand(parsed->command);
-    return Queue(session, std::move(line), false, paced);
+    return Session::Queue(session, std::move(line), false, paced);
 }
 
 std::expected<void, SendError> Connection::Privmsg(std::string_view target,
@@ -867,7 +893,7 @@ std::expected<void, SendError> Connection::Privmsg(std::string_view target,
     if (!session || session->closing || !session->transport->IsOpen()) {
         return std::unexpected(SendError::kClosed);
     }
-    return Queue(session, std::move(*line));
+    return Session::Queue(session, std::move(*line));
 }
 
 std::stop_token Connection::StopToken() const {
@@ -887,8 +913,8 @@ std::expected<asio::any_io_executor, SendError> Connection::Executor() const {
     return session->executor;
 }
 
-namespace {
-asio::awaitable<std::expected<void, SendError>> WaitForSpace(std::weak_ptr<Session> weak) {
+asio::awaitable<std::expected<void, SendError>>
+Connection::Session::WaitForSpace(std::weak_ptr<Session> weak) {
     auto session = weak.lock();
     const auto cancellation = co_await asio::this_coro::cancellation_state;
     while (session && !session->closing && session->transport->IsOpen()) {
@@ -899,7 +925,7 @@ asio::awaitable<std::expected<void, SendError>> WaitForSpace(std::weak_ptr<Sessi
             co_return std::expected<void, SendError>{};
         }
         if (!session->writable) {
-            session->writable.emplace(session->executor, Clock::time_point::max());
+            session->writable.emplace(session->executor, Clock::TimePoint::max());
         }
         boost::system::error_code ec;
         co_await session->writable->async_wait(asio::redirect_error(use_awaitable, ec));
@@ -909,10 +935,9 @@ asio::awaitable<std::expected<void, SendError>> WaitForSpace(std::weak_ptr<Sessi
     }
     co_return std::unexpected(SendError::kClosed);
 }
-} // namespace
 
 asio::awaitable<std::expected<void, SendError>> Connection::WaitWritable() const {
-    return WaitForSpace(session_);
+    return Session::WaitForSpace(session_);
 }
 
 std::expected<void, SendError> Connection::Notice(std::string_view target,
@@ -974,7 +999,7 @@ void Connection::Post(std::move_only_function<void(Connection)> operation) const
             } catch (...) {
                 if (auto active = connection.session_.lock(); active && !active->closing) {
                     active->background_error = std::current_exception();
-                    Close(active);
+                    Session::Close(active);
                 }
             }
         });
@@ -1000,8 +1025,8 @@ std::expected<void, SendError> Connection::RequestReconnect() const {
     if (!session || session->closing || !session->transport->IsOpen()) {
         return std::unexpected(SendError::kClosed);
     }
-    BeginClosing(session);
-    Close(session);
+    Session::BeginClosing(session);
+    Session::Close(session);
     return {};
 }
 
@@ -1029,9 +1054,7 @@ std::size_t Connection::TextBudget(std::string_view target) const {
         return PrivmsgTextBudget(target, session->nick.size() + *session->mask_suffix);
     }
     const auto& features = session->features;
-    const auto prefix = session->nick.size() + 2 +
-                        features.UserLength() +
-                        features.HostLength();
+    const auto prefix = session->nick.size() + 2 + features.UserLength() + features.HostLength();
     return PrivmsgTextBudget(target, prefix);
 }
 
@@ -1098,7 +1121,7 @@ asio::awaitable<std::expected<void, ClientError>> Run(Config config, Handlers ha
             co_return std::unexpected(ClientError::kTlsConfiguration);
         }
     }
-    auto channels = std::make_shared<detail::Channels>();
+    auto channels = std::make_shared<Channels>();
     for (const auto& channel : config.channels) {
         const auto key = config.channel_keys.find(channel);
         channels->push_back(
@@ -1151,8 +1174,8 @@ asio::awaitable<std::expected<void, ClientError>> Run(Config config, Handlers ha
                 transport = co_await detail::ConnectTcp(config, config.tls ? &*tls : nullptr);
             }
             nicknames.Begin();
-            auto stable =
-                co_await Serve(std::move(transport), config, handlers, nicknames, channels);
+            auto stable = co_await Connection::Session::Serve(std::move(transport), config,
+                                                              handlers, nicknames, channels);
             if (!stable) {
                 co_return std::expected<void, ClientError>{};
             }
@@ -1205,8 +1228,7 @@ asio::awaitable<std::expected<void, ClientError>> Run(Config config, Handlers ha
             wait = std::chrono::milliseconds(
                 std::uniform_int_distribution<Count>(low.count(), high.count())(jitter));
         }
-        SessionTimer timer(executor, config.clock,
-                           tb::DeadlineAfter(detail::Now(config.clock), wait));
+        Timer timer(executor, config.clock, tb::DeadlineAfter(Clock(config.clock).Now(), wait));
         boost::system::error_code ec;
         try {
             co_await timer.async_wait(asio::redirect_error(use_awaitable, ec));

@@ -18,7 +18,9 @@ find_package(Boost 1.81 CONFIG REQUIRED)
 
 add_library(ircbot
   src/ircbot/client.cpp
+  src/ircbot/clock.cpp
   src/ircbot/features.cpp
+  src/ircbot/manual_clock.cpp
   src/ircbot/message.cpp
   src/ircbot/registration.cpp
   src/ircbot/tcp_transport.cpp
@@ -39,8 +41,8 @@ target_compile_definitions(ircbot PUBLIC
 )
 target_link_libraries(ircbot PUBLIC Boost::headers Threads::Threads PRIVATE OpenSSL::SSL)
 install(TARGETS ircbot)
-install(FILES include/ircbot/client.hpp include/ircbot/features.hpp include/ircbot/message.hpp
-  include/ircbot/registration.hpp include/ircbot/transport.hpp include/ircbot/manual_clock.hpp
+install(FILES include/ircbot/client.hpp include/ircbot/clock.hpp include/ircbot/features.hpp
+  include/ircbot/manual_clock.hpp include/ircbot/message.hpp include/ircbot/registration.hpp include/ircbot/transport.hpp
   include/ircbot/utf8.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ircbot)
 
 if(IRCBOT_BUILD_EXAMPLES)
@@ -91,7 +93,7 @@ if(TITLEBOT_ENABLE_TESTS)
 
   add_executable(ircbot_tests
     src/ircbot/client_test.cpp
-    src/ircbot/session_timer_test.cpp
+    src/ircbot/manual_clock_test.cpp
     src/ircbot/features_test.cpp
     src/ircbot/message_test.cpp
     src/ircbot/utf8_test.cpp

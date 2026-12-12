@@ -30,9 +30,6 @@
 #include "transport.hpp"
 
 namespace ircbot {
-namespace detail {
-struct Session;
-}
 
 struct Timeouts {
     std::chrono::milliseconds registration_timeout = std::chrono::seconds(30);
@@ -97,11 +94,17 @@ struct Config {
 
 enum class SendError { kClosed, kInvalidMessage, kQueueFull, kCapabilityRequired };
 
+// A connector supplies a connected transport on Run's executor and observes config.timeouts.
+// For example, a test may return an in-memory transport seeded with "PING :test\r\n".
+using Connector =
+    std::function<boost::asio::awaitable<IoResult<std::unique_ptr<Transport>>>(const Config&)>;
+
+struct Handlers;
+
 /// A weak handle to one connection. Copies cannot send on a later reconnect.
 class Connection {
 public:
     Connection() = default;
-    explicit Connection(std::weak_ptr<detail::Session> session) : session_(std::move(session)) {}
 
     /// For example, Send("PRIVMSG", {"#room", "hello world"}) queues "PRIVMSG #room :hello world".
     std::expected<void, SendError> Send(std::string_view command,
@@ -159,7 +162,11 @@ public:
     std::weak_ptr<void> Identity() const;
 
 private:
-    std::weak_ptr<detail::Session> session_;
+    struct Session;
+    friend boost::asio::awaitable<std::expected<void, ClientError>>
+    Run(Config config, Handlers handlers, Connector connector);
+    explicit Connection(std::weak_ptr<Session> session) : session_(std::move(session)) {}
+    std::weak_ptr<Session> session_;
 };
 
 enum class Severity { kWarning, kError };
@@ -223,11 +230,6 @@ struct Handlers {
     std::vector<MessageSubscription> subscriptions;
     std::vector<SharedCallback<MessageFlow(Connection, const MessageView&)>> middleware;
 };
-
-// A connector supplies a connected transport on Run's executor and observes config.timeouts.
-// For example, a test may return an in-memory transport seeded with "PING :test\r\n".
-using Connector =
-    std::function<boost::asio::awaitable<IoResult<std::unique_ptr<Transport>>>(const Config&)>;
 
 /// Run one independent client on a single-threaded executor (or a strand).
 /// For example, Run({.server="irc.example.org", .nick="bot", .tls=true}, handlers)
