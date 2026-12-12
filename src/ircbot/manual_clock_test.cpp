@@ -8,6 +8,7 @@
 
 #include <boost/asio.hpp>
 
+#include "common/deadline.hpp"
 #include "ircbot/clock.hpp"
 
 namespace {
@@ -96,4 +97,97 @@ TEST_F(ManualTimers, ImmediateExpiryIsDeferredAndDestructionCancelsOnlyPendingWa
     EXPECT_EQ(results, (std::vector<Error>{Error{}, asio::error::operation_aborted}));
 }
 
+TEST_F(ManualTimers, RejectsInvalidStepsAndSaturatesRelativeDeadlines) {
+    using TimePoint = ircbot::ManualClock::TimePoint;
+    auto timer = clock->MakeTimer(io.get_executor());
+    EXPECT_EQ(clock->Advance(-1ms).error(), ircbot::ClockError::kInvalidAdvance);
+    ASSERT_TRUE(clock->Advance(TimePoint::max() - clock->Now() - 5ms));
+    auto before = clock->Now();
+    EXPECT_EQ(clock->Advance(6ms).error(), ircbot::ClockError::kInvalidAdvance);
+    EXPECT_EQ(clock->Now(), before);
+    timer.expires_after(std::chrono::milliseconds::max());
+    EXPECT_EQ(timer.expiry(), TimePoint::max());
+}
+
+TEST_F(ManualTimers, DomainsStayIndependentAndMovedTimersKeepPendingWaits) {
+    ircbot::ManualClock other;
+    auto timer = clock->MakeTimer(io.get_executor(), clock->Now() + 1s);
+    auto replacement = other.MakeTimer(io.get_executor(), other.Now() + 1s);
+    std::vector<Error> first, second;
+    timer.async_wait([&](Error ec) { first.push_back(ec); });
+    replacement.async_wait([&](Error ec) { second.push_back(ec); });
+    ASSERT_TRUE(other.Advance(500ms));
+    replacement = std::move(timer);
+    auto moved = std::move(replacement);
+    ASSERT_TRUE(other.Advance(1s));
+    io.poll();
+    EXPECT_TRUE(first.empty());
+    EXPECT_EQ(second, (std::vector<Error>{asio::error::operation_aborted}));
+    clock.reset();
+    EXPECT_EQ(moved.cancel(), 1u);
+    EXPECT_EQ(moved.cancel(), 0u);
+    io.poll();
+    EXPECT_EQ(first, (std::vector<Error>{asio::error::operation_aborted}));
+}
+
+TEST_F(ManualTimers, PendingWaitKeepsExecutorsAliveAndUsesBoundExecutor) {
+    asio::io_context completion;
+    auto timer = clock->MakeTimer(io.get_executor(), clock->Now() + 1s);
+    std::vector<Error> results;
+    timer.async_wait(
+        asio::bind_executor(completion.get_executor(), [&](Error ec) { results.push_back(ec); }));
+    io.poll();
+    completion.poll();
+    EXPECT_FALSE(io.stopped());
+    EXPECT_FALSE(completion.stopped());
+    ASSERT_TRUE(clock->Advance(1s));
+    io.poll();
+    EXPECT_TRUE(results.empty());
+    completion.run();
+    EXPECT_EQ(results, (std::vector<Error>{Error{}}));
+}
+
+TEST_F(ManualTimers, SlotCancellationResumesCoroutineAndRearmCountsRemainingWaits) {
+    auto timer = clock->MakeTimer(io.get_executor(), clock->Now() + 1s);
+    asio::cancellation_signal signal;
+    auto wait = [&]() -> asio::awaitable<Error> {
+        Error ec;
+        co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ec));
+        co_return ec;
+    };
+    auto result =
+        asio::co_spawn(io, wait(), asio::bind_cancellation_slot(signal.slot(), asio::use_future));
+    io.poll();
+    signal.emit(asio::cancellation_type::terminal);
+    // co_spawn forwards cancellation through the coroutine executor.
+    io.poll();
+    io.restart();
+    std::vector<Error> errors;
+    for (int i = 0; i < 2; ++i) {
+        timer.async_wait([&](Error ec) { errors.push_back(ec); });
+    }
+    EXPECT_EQ(timer.expires_after(2s), 2u);
+    EXPECT_EQ(timer.cancel(), 0u);
+    ASSERT_TRUE(clock->Advance(3s));
+    io.run();
+    EXPECT_EQ(result.get(), asio::error::operation_aborted);
+    EXPECT_EQ(errors, (std::vector<Error>(2, asio::error::operation_aborted)));
+}
+
+TEST_F(ManualTimers, BothClockModesSupportDeadlineExpiryAndCancellation) {
+    for (const auto& source : {ircbot::Clock{}, ircbot::Clock{clock}}) {
+        for (bool cancel : {false, true}) {
+            io.restart();
+            tb::BasicDeadline<Timer> deadline(
+                io.get_executor(), source, cancel ? ircbot::Clock::TimePoint::max() : source.Now());
+            auto result = asio::co_spawn(io, deadline.Wait(), asio::use_future);
+            if (cancel) {
+                io.poll();
+                deadline.Cancel();
+            }
+            io.run();
+            EXPECT_EQ(result.get(), !cancel);
+        }
+    }
+}
 } // namespace
