@@ -8,8 +8,8 @@
 
 #include <boost/asio.hpp>
 
-#include "common/deadline.hpp"
 #include "ircbot/clock.hpp"
+#include "net/deadline.hpp"
 
 namespace {
 namespace asio = boost::asio;
@@ -178,7 +178,7 @@ TEST_F(ManualTimers, BothClockModesSupportDeadlineExpiryAndCancellation) {
     for (const auto& source : {ircbot::Clock{}, ircbot::Clock{clock}}) {
         for (bool cancel : {false, true}) {
             io.restart();
-            tb::BasicDeadline<Timer> deadline(
+            ircbot::net::BasicDeadline<Timer> deadline(
                 io.get_executor(), source, cancel ? ircbot::Clock::TimePoint::max() : source.Now());
             auto result = asio::co_spawn(io, deadline.Wait(), asio::use_future);
             if (cancel) {

@@ -11,17 +11,16 @@
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 
-#include "common/any_stream.hpp"
-#include "common/connect.hpp"
-#include "common/deadline.hpp"
 #include "ircbot/client.hpp"
+#include "net/any_stream.hpp"
+#include "net/connect.hpp"
+#include "net/deadline.hpp"
 
 namespace ircbot::detail {
 namespace {
 namespace asio = boost::asio;
 using asio::use_awaitable;
 using Clock = std::chrono::steady_clock;
-using tb::Deadline;
 
 class SocketTransport final : public Transport {
 public:
@@ -79,7 +78,7 @@ public:
     }
 
 private:
-    tb::AnyStream stream_;
+    net::AnyStream stream_;
 };
 
 using Tcp = asio::ip::tcp;
@@ -100,7 +99,7 @@ asio::awaitable<Tcp::socket> ConnectFamily(std::vector<Tcp::endpoint> endpoints,
     }
     auto socket = std::make_shared<Tcp::socket>(executor);
     try {
-        co_await tb::ConnectEndpoints(socket, endpoints, expires);
+        co_await net::ConnectEndpoints(socket, endpoints, expires);
     } catch (...) {
         if (!secondary) {
             stagger->expires_at(Clock::now());
@@ -114,8 +113,8 @@ asio::awaitable<asio::ip::tcp::socket> Connect(const Config& config) {
     auto executor = co_await asio::this_coro::executor;
     auto resolver = std::make_shared<asio::ip::tcp::resolver>(executor);
     auto socket = std::make_shared<asio::ip::tcp::socket>(executor);
-    const auto expires = tb::DeadlineAfter(Clock::now(), config.timeouts.connect_timeout);
-    Deadline deadline(executor, expires);
+    const auto expires = net::DeadlineAfter(Clock::now(), config.timeouts.connect_timeout);
+    net::Deadline deadline(executor, expires);
     asio::co_spawn(
         executor,
         [resolver, socket, wait = deadline.Wait()]() mutable -> asio::awaitable<void> {
@@ -137,7 +136,7 @@ asio::awaitable<asio::ip::tcp::socket> Connect(const Config& config) {
         (ep.protocol() == family ? primary : secondary).push_back(ep);
     }
     if (secondary.empty()) {
-        co_await tb::ConnectEndpoints(socket, primary, expires);
+        co_await net::ConnectEndpoints(socket, primary, expires);
         co_return std::move(*socket);
     }
     using asio::experimental::awaitable_operators::operator||;

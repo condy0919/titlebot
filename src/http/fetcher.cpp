@@ -12,15 +12,15 @@
 #include <boost/beast/http.hpp>
 #include <boost/url.hpp>
 
-#include "common/any_stream.hpp"
-#include "common/connect.hpp"
-#include "common/deadline.hpp"
 #include "common/log.hpp"
 #include "common/numfmt.hpp"
 #include "common/utils.hpp"
 #include "decoder.hpp"
 #include "fetcher_internal.hpp"
 #include "html/title_parser.hpp"
+#include "ircbot/net/any_stream.hpp"
+#include "ircbot/net/connect.hpp"
+#include "ircbot/net/deadline.hpp"
 
 namespace tb {
 namespace {
@@ -28,6 +28,9 @@ namespace asio = boost::asio;
 namespace http = boost::beast::http;
 using asio::use_awaitable;
 using asio::ip::tcp;
+using ircbot::net::AnyStream;
+using ircbot::net::ConnectEndpoints;
+using ircbot::net::Deadline;
 
 bool IsPublicV4(asio::ip::address_v4 address) {
     auto b = address.to_bytes();

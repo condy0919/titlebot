@@ -1,5 +1,5 @@
-#ifndef TITLEBOT_ANY_STREAM_HPP_
-#define TITLEBOT_ANY_STREAM_HPP_
+#ifndef IRCBOT_NET_ANY_STREAM_HPP_
+#define IRCBOT_NET_ANY_STREAM_HPP_
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -13,7 +13,9 @@
 
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
-namespace tb {
+
+namespace ircbot {
+namespace net {
 class AnyStream {
     using Socket = boost::asio::ip::tcp::socket;
     using Tls = boost::asio::ssl::stream<Socket>;
@@ -131,5 +133,8 @@ public:
 private:
     Transport stream_;
 };
-} // namespace tb
-#endif // TITLEBOT_ANY_STREAM_HPP_
+
+} // namespace net
+} // namespace ircbot
+
+#endif // IRCBOT_NET_ANY_STREAM_HPP_

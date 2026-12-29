@@ -13,8 +13,8 @@
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/ssl.hpp>
 
-#include "common/deadline.hpp"
 #include "ircbot/clock.hpp"
+#include "net/deadline.hpp"
 #include "tcp_transport.hpp"
 
 namespace ircbot {
@@ -33,7 +33,7 @@ struct DesiredChannel {
 using Channels = std::vector<DesiredChannel>;
 
 struct Nicknames;
-using SessionDeadline = tb::BasicDeadline<Timer>;
+using SessionDeadline = net::BasicDeadline<Timer>;
 } // namespace
 
 struct Connection::Session {
@@ -193,7 +193,7 @@ asio::awaitable<void> Connection::Session::Drain(std::shared_ptr<Session> sessio
                         break;
                     }
                 }
-                session->next_send = tb::DeadlineAfter(now, interval);
+                session->next_send = net::DeadlineAfter(now, interval);
             }
             if (!session->transport->IsOpen()) {
                 break;
@@ -302,7 +302,7 @@ asio::awaitable<void> Connection::Session::WatchIdle(std::shared_ptr<Session> se
     while (session->transport->IsOpen()) {
         auto interval =
             session->probe_sent ? session->timeouts.ping_timeout : session->timeouts.idle_timeout;
-        timer->expires_at(tb::DeadlineAfter(session->last_input, interval));
+        timer->expires_at(net::DeadlineAfter(session->last_input, interval));
         boost::system::error_code ec;
         co_await timer->async_wait(asio::redirect_error(use_awaitable, ec));
         if (ec || !session->transport->IsOpen()) {
@@ -310,7 +310,7 @@ asio::awaitable<void> Connection::Session::WatchIdle(std::shared_ptr<Session> se
         }
         interval =
             session->probe_sent ? session->timeouts.ping_timeout : session->timeouts.idle_timeout;
-        if (session->clock.Now() < tb::DeadlineAfter(session->last_input, interval)) {
+        if (session->clock.Now() < net::DeadlineAfter(session->last_input, interval)) {
             continue;
         }
         if (session->probe_sent) {
@@ -550,7 +550,7 @@ Connection::Session::Serve(std::unique_ptr<Transport> transport, Config& config,
         if (config.tls) {
             SessionDeadline handshake(
                 executor, session->clock,
-                tb::DeadlineAfter(session->clock.Now(), config.timeouts.connect_timeout));
+                net::DeadlineAfter(session->clock.Now(), config.timeouts.connect_timeout));
             asio::co_spawn(executor,
                            CloseOnTimeout(handshake.Wait(), session, "IRC TLS handshake timed out"),
                            asio::detached);
@@ -591,7 +591,7 @@ Connection::Session::Serve(std::unique_ptr<Transport> transport, Config& config,
         Invoke(handlers.connected, Connection(session));
         SessionDeadline registration(
             executor, session->clock,
-            tb::DeadlineAfter(session->clock.Now(), config.timeouts.registration_timeout));
+            net::DeadlineAfter(session->clock.Now(), config.timeouts.registration_timeout));
         asio::co_spawn(
             executor,
             CloseOnTimeout(registration.Wait(), session,
@@ -665,7 +665,7 @@ Connection::Session::Serve(std::unique_ptr<Transport> transport, Config& config,
         co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
         session->quit_timer = std::make_shared<Timer>(
             executor, session->clock,
-            tb::DeadlineAfter(session->clock.Now(), std::chrono::seconds(1)));
+            net::DeadlineAfter(session->clock.Now(), std::chrono::seconds(1)));
         session->queue.clear();
         if (Queue(session, "QUIT :" + config.quit_reason, true)) {
             boost::system::error_code ignored;
@@ -676,7 +676,7 @@ Connection::Session::Serve(std::unique_ptr<Transport> transport, Config& config,
             if (config.tls && !session->writing && session->transport->IsOpen()) {
                 SessionDeadline shutdown(
                     executor, session->clock,
-                    tb::DeadlineAfter(session->clock.Now(), std::chrono::seconds(1)));
+                    net::DeadlineAfter(session->clock.Now(), std::chrono::seconds(1)));
                 asio::co_spawn(
                     executor,
                     CloseOnTimeout(shutdown.Wait(), session, "IRC TLS shutdown timed out"),
@@ -1228,7 +1228,7 @@ asio::awaitable<std::expected<void, ClientError>> Run(Config config, Handlers ha
             wait = std::chrono::milliseconds(
                 std::uniform_int_distribution<Count>(low.count(), high.count())(jitter));
         }
-        Timer timer(executor, config.clock, tb::DeadlineAfter(Clock(config.clock).Now(), wait));
+        Timer timer(executor, config.clock, net::DeadlineAfter(Clock(config.clock).Now(), wait));
         boost::system::error_code ec;
         try {
             co_await timer.async_wait(asio::redirect_error(use_awaitable, ec));

@@ -1,12 +1,16 @@
-#ifndef TITLEBOT_CONNECT_HPP_
-#define TITLEBOT_CONNECT_HPP_
+#ifndef IRCBOT_NET_CONNECT_HPP_
+#define IRCBOT_NET_CONNECT_HPP_
+
 #include <chrono>
 #include <memory>
+#include <utility>
 
 #include <boost/asio.hpp>
 
 #include "deadline.hpp"
-namespace tb {
+
+namespace ircbot {
+namespace net {
 /// Connect to the first reachable endpoint, dividing the remaining time among candidates.
 /// For example, ConnectEndpoints(socket, answers, now + 3s) tries each address within 3s.
 template <class Endpoints>
@@ -45,5 +49,8 @@ boost::asio::awaitable<void> ConnectEndpoints(std::shared_ptr<boost::asio::ip::t
         throw boost::system::system_error(ec);
     }
 }
-} // namespace tb
-#endif // TITLEBOT_CONNECT_HPP_
+
+} // namespace net
+} // namespace ircbot
+
+#endif // IRCBOT_NET_CONNECT_HPP_

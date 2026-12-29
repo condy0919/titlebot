@@ -1,5 +1,5 @@
-#ifndef TITLEBOT_DEADLINE_HPP_
-#define TITLEBOT_DEADLINE_HPP_
+#ifndef IRCBOT_NET_DEADLINE_HPP_
+#define IRCBOT_NET_DEADLINE_HPP_
 
 #include <chrono>
 #include <memory>
@@ -12,7 +12,8 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
 
-namespace tb {
+namespace ircbot {
+namespace net {
 
 /// For example, adding 10ms to time_point::max() - 1ms yields time_point::max().
 inline std::chrono::steady_clock::time_point
@@ -77,6 +78,7 @@ private:
 
 using Deadline = BasicDeadline<boost::asio::steady_timer>;
 
-} // namespace tb
+} // namespace net
+} // namespace ircbot
 
-#endif // TITLEBOT_DEADLINE_HPP_
+#endif // IRCBOT_NET_DEADLINE_HPP_

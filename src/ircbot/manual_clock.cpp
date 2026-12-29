@@ -5,7 +5,7 @@
 
 #include <boost/asio.hpp>
 
-#include "common/deadline.hpp"
+#include "net/deadline.hpp"
 
 namespace ircbot {
 namespace asio = boost::asio;
@@ -116,7 +116,7 @@ std::size_t ManualClock::Timer::expires_at(TimePoint when) {
 }
 
 std::size_t ManualClock::Timer::expires_after(std::chrono::milliseconds delay) {
-    return expires_at(tb::DeadlineAfter(state_->domain->now, delay));
+    return expires_at(net::DeadlineAfter(state_->domain->now, delay));
 }
 
 void ManualClock::Timer::Start(asio::any_completion_handler<void(Error)> handler,

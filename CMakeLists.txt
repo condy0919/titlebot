@@ -32,7 +32,6 @@ target_include_directories(ircbot PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
 )
-target_include_directories(ircbot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(ircbot PUBLIC cxx_std_23)
 target_compile_definitions(ircbot PUBLIC
   BOOST_ASIO_NO_DEPRECATED
@@ -96,10 +95,10 @@ if(TITLEBOT_ENABLE_TESTS)
     src/ircbot/manual_clock_test.cpp
     src/ircbot/features_test.cpp
     src/ircbot/message_test.cpp
+    src/ircbot/net/deadline_test.cpp
     src/ircbot/utf8_test.cpp
     src/ircbot/registration_test.cpp
   )
-  target_include_directories(ircbot_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_definitions(ircbot_tests PRIVATE IRCBOT_TEST_ROOT="${PROJECT_SOURCE_DIR}")
   target_link_libraries(ircbot_tests PRIVATE ircbot::ircbot OpenSSL::SSL GTest::gtest_main)
   gtest_discover_tests(ircbot_tests)
@@ -110,7 +109,6 @@ if(TITLEBOT_ENABLE_TESTS)
       src/app/fetch_scheduler_test.cpp
       src/http/fetcher_test.cpp
       src/http/decoder_test.cpp
-      src/common/deadline_test.cpp
       src/common/log_test.cpp
       src/common/numfmt_test.cpp
       src/common/utils_test.cpp

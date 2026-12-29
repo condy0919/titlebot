@@ -27,13 +27,13 @@ protected:
 };
 
 TEST_F(DeadlineTest, ReportsExpiry) {
-    tb::Deadline deadline(io.get_executor(), Clock::now());
+    ircbot::net::Deadline deadline(io.get_executor(), Clock::now());
     auto result = asio::co_spawn(io, deadline.Wait(), asio::use_future);
     ExpectResult(result, true);
 }
 
 TEST_F(DeadlineTest, RemembersCancellationBeforeWaitStarts) {
-    tb::Deadline deadline(io.get_executor(), Clock::time_point::max());
+    ircbot::net::Deadline deadline(io.get_executor(), Clock::time_point::max());
     auto wait = deadline.Wait();
     deadline.Cancel();
     deadline.Cancel();
@@ -42,7 +42,7 @@ TEST_F(DeadlineTest, RemembersCancellationBeforeWaitStarts) {
 }
 
 TEST_F(DeadlineTest, CancelsPendingWait) {
-    tb::Deadline deadline(io.get_executor(), Clock::time_point::max());
+    ircbot::net::Deadline deadline(io.get_executor(), Clock::time_point::max());
     auto result = asio::co_spawn(io, deadline.Wait(), asio::use_future);
     io.poll();
     ASSERT_EQ(result.wait_for(0s), std::future_status::timeout);
@@ -53,7 +53,7 @@ TEST_F(DeadlineTest, CancelsPendingWait) {
 TEST_F(DeadlineTest, DestructionCancelsPendingWait) {
     std::future<bool> result;
     {
-        tb::Deadline deadline(io.get_executor(), Clock::time_point::max());
+        ircbot::net::Deadline deadline(io.get_executor(), Clock::time_point::max());
         result = asio::co_spawn(io, deadline.Wait(), asio::use_future);
         io.poll();
         ASSERT_EQ(result.wait_for(0s), std::future_status::timeout);
