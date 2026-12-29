@@ -79,14 +79,10 @@ std::expected<void, ClockError> ManualClock::Advance(std::chrono::steady_clock::
     return {};
 }
 
-ManualClock::Timer ManualClock::MakeTimer(Timer::executor_type executor, TimePoint expiry) const {
-    return {std::move(executor), domain_, expiry};
-}
-
-ManualClock::Timer::Timer(executor_type executor, std::shared_ptr<Domain> domain, TimePoint expiry)
+ManualClock::Timer::Timer(executor_type executor, const ManualClock& clock, TimePoint expiry)
     : state_(new State{
           .executor = std::move(executor),
-          .domain = std::move(domain),
+          .domain = clock.domain_,
           .expiry = expiry,
           .waits = {},
       }) {}

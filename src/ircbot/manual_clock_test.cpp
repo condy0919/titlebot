@@ -97,22 +97,34 @@ TEST_F(ManualTimers, ImmediateExpiryIsDeferredAndDestructionCancelsOnlyPendingWa
     EXPECT_EQ(results, (std::vector<Error>{Error{}, asio::error::operation_aborted}));
 }
 
+TEST_F(ManualTimers, RelativeExpiryUsesTheSelectedClock) {
+    for (const auto& source : {ircbot::Clock{}, ircbot::Clock{clock}}) {
+        Timer timer(io.get_executor(), source);
+        for (const auto delay : {0ms, 120000ms}) {
+            const auto before = source.Now();
+            EXPECT_EQ(timer.expires_after(delay), 0u);
+            EXPECT_GE(timer.expiry(), before + delay);
+            EXPECT_LE(timer.expiry(), source.Now() + delay);
+        }
+    }
+}
+
 TEST_F(ManualTimers, RejectsInvalidStepsAndSaturatesRelativeDeadlines) {
     using TimePoint = ircbot::ManualClock::TimePoint;
-    auto timer = clock->MakeTimer(io.get_executor());
+    ircbot::ManualClock::Timer timer(io.get_executor(), *clock);
     EXPECT_EQ(clock->Advance(-1ms).error(), ircbot::ClockError::kInvalidAdvance);
     ASSERT_TRUE(clock->Advance(TimePoint::max() - clock->Now() - 5ms));
     auto before = clock->Now();
     EXPECT_EQ(clock->Advance(6ms).error(), ircbot::ClockError::kInvalidAdvance);
     EXPECT_EQ(clock->Now(), before);
-    timer.expires_after(std::chrono::milliseconds::max());
+    timer.expires_after(120s);
     EXPECT_EQ(timer.expiry(), TimePoint::max());
 }
 
 TEST_F(ManualTimers, DomainsStayIndependentAndMovedTimersKeepPendingWaits) {
     ircbot::ManualClock other;
-    auto timer = clock->MakeTimer(io.get_executor(), clock->Now() + 1s);
-    auto replacement = other.MakeTimer(io.get_executor(), other.Now() + 1s);
+    ircbot::ManualClock::Timer timer(io.get_executor(), *clock, clock->Now() + 1s);
+    ircbot::ManualClock::Timer replacement(io.get_executor(), other, other.Now() + 1s);
     std::vector<Error> first, second;
     timer.async_wait([&](Error ec) { first.push_back(ec); });
     replacement.async_wait([&](Error ec) { second.push_back(ec); });
@@ -132,7 +144,7 @@ TEST_F(ManualTimers, DomainsStayIndependentAndMovedTimersKeepPendingWaits) {
 
 TEST_F(ManualTimers, PendingWaitKeepsExecutorsAliveAndUsesBoundExecutor) {
     asio::io_context completion;
-    auto timer = clock->MakeTimer(io.get_executor(), clock->Now() + 1s);
+    ircbot::ManualClock::Timer timer(io.get_executor(), *clock, clock->Now() + 1s);
     std::vector<Error> results;
     timer.async_wait(
         asio::bind_executor(completion.get_executor(), [&](Error ec) { results.push_back(ec); }));
@@ -148,7 +160,7 @@ TEST_F(ManualTimers, PendingWaitKeepsExecutorsAliveAndUsesBoundExecutor) {
 }
 
 TEST_F(ManualTimers, SlotCancellationResumesCoroutineAndRearmCountsRemainingWaits) {
-    auto timer = clock->MakeTimer(io.get_executor(), clock->Now() + 1s);
+    ircbot::ManualClock::Timer timer(io.get_executor(), *clock, clock->Now() + 1s);
     asio::cancellation_signal signal;
     auto wait = [&]() -> asio::awaitable<Error> {
         Error ec;
