@@ -275,8 +275,8 @@ C++23 IRC Bot 框架，在出站防刷屏、诊断与错误模型、事件组合
 
 ** DONE [#B] 增强网络重连、TLS 策略与传输层可测试性
 
-相关位置：[[file:src/ircbot/client.cpp][重连退避循环]]、[[file:src/common/connect.hpp][ConnectEndpoints]]、
-[[file:src/common/any_stream.hpp][AnyStream 握手与关闭]]。
+相关位置：[[file:src/ircbot/client.cpp][重连退避循环]]、[[file:src/ircbot/net/connect.hpp][ConnectEndpoints]]、
+[[file:src/ircbot/net/any_stream.hpp][AnyStream 握手与关闭]]。
 
 重连退避采用确定性 =delay * 2=，缺少随机抖动（jitter）和多服务器地址列表（failover）、
 代理或本地源地址绑定支持；=ConnectEndpoints= 按候选地址数量串行均分超时，在 IPv6 丢包黑洞下
@@ -295,7 +295,7 @@ C++23 IRC Bot 框架，在出站防刷屏、诊断与错误模型、事件组合
 ** DONE [#C] 规范 C++ API 命名、线程安全语义与 CMake 库边界
 
 相关位置：[[file:CMakeLists.txt][ircbot 目标配置]]、[[file:include/ircbot/client.hpp][Connection 接口]]、
-[[file:docs/ircbot.org][多线程使用约束]]、[[file:src/common/any_stream.hpp][共享流实现]]。
+[[file:docs/ircbot.org][多线程使用约束]]、[[file:src/ircbot/net/any_stream.hpp][共享流实现]]。
 
 公开接口命名风格不统一（=Connection::Nick()= / =Features()= 与 =casemapping()=、=Registration::done()=
 混用）；=Connection= 所有成员函数均为 =const= 但非线程安全，仅靠文档约束调用方先 =post= 到 strand，
