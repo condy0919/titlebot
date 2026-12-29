@@ -1,6 +1,5 @@
 #include "ircbot/manual_clock.hpp"
 
-#include <list>
 #include <map>
 
 #include <boost/asio.hpp>
@@ -12,56 +11,57 @@ namespace asio = boost::asio;
 using Error = boost::system::error_code;
 
 struct ManualClock::Domain {
-    struct Wait;
-    // Each timer owns its waits in a list so their addresses stay stable. The shared queue
-    // indexes those same waits by deadline; equivalent keys retain insertion order.
-    using Queue = std::multimap<TimePoint, Wait*>;
-    using Pending = std::list<Wait>;
-
     struct Wait {
+        // Moving a Timer transfers its unique_ptr without changing the State's address.
+        const Timer::State* owner;
         asio::any_completion_handler<void(Error)> handler;
+        // Keep work registered on the timer executor for this Wait's lifetime, even when the
+        // handler is bound to a different executor. Asio cannot see our in-memory queue.
         asio::executor_work_guard<asio::any_io_executor> timer_work;
         asio::executor_work_guard<asio::any_io_executor> handler_work;
-        Queue& queue;
-        Pending& pending;
-        Queue::iterator deadline;
-        Pending::iterator owner;
-
-        void Finish(Error ec) {
-            // Disconnect the slot before posting the result: its callback refers to this wait.
-            handler.get_cancellation_slot().clear();
-            auto executor = handler_work.get_executor();
-            // Keep both executors alive until the posted completion owns the work.
-            asio::post(executor, [h = std::move(handler), ec]() mutable { std::move(h)(ec); });
-            queue.erase(deadline);
-            pending.erase(owner); // Destroys this Wait; keep this as the last operation.
-        }
     };
 
+    // Equal deadlines retain wait registration order across all timers in this domain.
+    using Queue = std::multimap<TimePoint, Wait>;
     TimePoint now;
     Queue queue;
+
+    void Finish(Queue::iterator entry, Error ec) {
+        auto& wait = entry->second;
+        // The cancellation slot captures this iterator. Disconnect it before erasing the node.
+        wait.handler.get_cancellation_slot().clear();
+        auto executor = wait.handler_work.get_executor();
+        asio::post(executor, [h = std::move(wait.handler), ec]() mutable { std::move(h)(ec); });
+        queue.erase(entry);
+    }
 };
 
 struct ManualClock::Timer::State {
     executor_type executor;
     std::shared_ptr<Domain> domain;
     TimePoint expiry;
-    Domain::Pending waits;
 
     ~State() {
         Cancel();
     }
 
     std::size_t Cancel() {
-        const auto count = waits.size();
-        while (!waits.empty()) {
-            waits.front().Finish(asio::error::operation_aborted);
+        // Rearming cancels the old waits before changing expiry, so all our waits share a key.
+        auto [it, end] = domain->queue.equal_range(expiry);
+        std::size_t count = 0;
+        while (it != end) {
+            auto current = it++;
+            if (current->second.owner == this) {
+                domain->Finish(current, asio::error::operation_aborted);
+                ++count;
+            }
         }
         return count;
     }
 };
 
 ManualClock::ManualClock() : domain_(std::make_shared<Domain>()) {}
+
 ManualClock::TimePoint ManualClock::Now() const noexcept {
     return domain_->now;
 }
@@ -74,7 +74,7 @@ std::expected<void, ClockError> ManualClock::Advance(std::chrono::steady_clock::
     domain_->now += elapsed;
     auto& queue = domain_->queue;
     while (!queue.empty() && queue.begin()->first <= Now()) {
-        queue.begin()->second->Finish({});
+        domain_->Finish(queue.begin(), {});
     }
     return {};
 }
@@ -84,7 +84,6 @@ ManualClock::Timer::Timer(executor_type executor, const ManualClock& clock, Time
           .executor = std::move(executor),
           .domain = clock.domain_,
           .expiry = expiry,
-          .waits = {},
       }) {}
 
 ManualClock::Timer::Timer(Timer&&) noexcept = default;
@@ -123,27 +122,24 @@ void ManualClock::Timer::Start(asio::any_completion_handler<void(Error)> handler
         return;
     }
     auto slot = handler.get_cancellation_slot();
-    auto& waits = state_->waits;
-    auto& queue = state_->domain->queue;
-    // Either executor could otherwise run out of work while virtual time stands still.
-    auto& wait =
-        waits.emplace_back(std::move(handler), asio::make_work_guard(state_->executor),
-                           asio::make_work_guard(executor), queue, waits, queue.end(), waits.end());
-    wait.owner = std::prev(waits.end());
+    auto& domain = *state_->domain;
+    auto entry =
+        domain.queue.emplace(expiry(), Domain::Wait{
+                                           .owner = state_.get(),
+                                           .handler = std::move(handler),
+                                           .timer_work = asio::make_work_guard(state_->executor),
+                                           .handler_work = asio::make_work_guard(executor),
+                                       });
     try {
-        wait.deadline = queue.emplace(expiry(), &wait);
         if (slot.is_connected()) {
-            slot.assign([&wait](asio::cancellation_type type) {
+            slot.assign([&domain, entry](asio::cancellation_type type) {
                 if (type != asio::cancellation_type::none) {
-                    wait.Finish(asio::error::operation_aborted);
+                    domain.Finish(entry, asio::error::operation_aborted);
                 }
             });
         }
     } catch (...) {
-        if (wait.deadline != queue.end()) {
-            queue.erase(wait.deadline);
-        }
-        waits.pop_back();
+        domain.queue.erase(entry);
         throw;
     }
 }

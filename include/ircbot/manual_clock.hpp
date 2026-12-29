@@ -28,6 +28,7 @@ public:
     using TimePoint = std::chrono::steady_clock::time_point;
 
     class Timer {
+        friend struct Domain;
         struct State;
 
     public:

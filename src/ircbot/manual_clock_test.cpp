@@ -46,6 +46,24 @@ TEST_F(ManualTimers, CompletesByDeadlineThenByWaitRegistration) {
     EXPECT_EQ(order, (std::vector<int>{1, 2, 3, 4, 5}));
 }
 
+TEST_F(ManualTimers, RearmingCancelsOnlyItsOwnWaitsAtASharedDeadline) {
+    const auto deadline = clock->Now() + 1s;
+    Timer a(io.get_executor(), clock, deadline);
+    Timer b(io.get_executor(), clock, deadline);
+    std::vector<Error> cancelled, expired;
+    auto record = [&](Error ec) { cancelled.push_back(ec); };
+    a.async_wait(record);
+    b.async_wait([&](Error ec) { expired.push_back(ec); });
+    a.async_wait(record);
+
+    EXPECT_EQ(a.expires_after(2s), 2u);
+    EXPECT_EQ(a.cancel(), 0u);
+    ASSERT_TRUE(clock->Advance(1s));
+    io.poll();
+    EXPECT_EQ(cancelled, (std::vector<Error>(2, asio::error::operation_aborted)));
+    EXPECT_EQ(expired, (std::vector<Error>{Error{}}));
+}
+
 TEST_F(ManualTimers, CancellationAndExpiryKeepTheFirstOutcome) {
     Timer timer(io.get_executor(), clock, clock->Now() + 1s);
     asio::cancellation_signal before, after;
