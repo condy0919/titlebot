@@ -487,8 +487,8 @@ TEST_F(Server, FallsBackFromIpv6ToReachableIpv4Endpoint) {
         std::array<tcp::endpoint, 2> candidates{
             tcp::endpoint(asio::ip::address_v6::loopback(), listener.local_endpoint().port()),
             listener.local_endpoint()};
-        co_await ircbot::net::ConnectEndpoints(socket, candidates,
-                                      std::chrono::steady_clock::now() + std::chrono::seconds(1));
+        co_await ircbot::net::ConnectEndpoints(
+            socket, candidates, std::chrono::steady_clock::now() + std::chrono::seconds(1));
         EXPECT_EQ(socket->remote_endpoint(), listener.local_endpoint());
     };
     RunExercise(exercise(), std::chrono::seconds(2));

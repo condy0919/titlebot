@@ -168,7 +168,8 @@ TEST_F(Client, UsesAdvertisedLengthsUntilOwnHostmaskIsKnown) {
                   ircbot::PrivmsgTextBudget("#room", 3 + 2 + 32 + 255));
         co_await Write(peer, ":s 005 bot USERLEN=8 HOSTLEN=20 :supported\r\nPING :updated\r\n");
         EXPECT_EQ(co_await Read(peer, input), "PONG :updated");
-        EXPECT_EQ(connection.TextBudget("#room"), ircbot::PrivmsgTextBudget("#room", 3 + 2 + 8 + 20));
+        EXPECT_EQ(connection.TextBudget("#room"),
+                  ircbot::PrivmsgTextBudget("#room", 3 + 2 + 8 + 20));
         co_await Write(peer, ":bot!u@host JOIN #room\r\nPING :joined\r\n");
         EXPECT_EQ(co_await Read(peer, input), "PONG :joined");
         EXPECT_EQ(connection.TextBudget("#room"),
